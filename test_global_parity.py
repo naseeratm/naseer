@@ -154,6 +154,75 @@ class GlobalParityAuditTest(unittest.TestCase):
             self.assertAlmostEqual(parsed["wall_shear_stress_max_pa"], 5.0)
             self.assertAlmostEqual(parsed["drag_coefficient_cd"], 0.342)
             self.assertAlmostEqual(parsed["lift_coefficient_cl"], 0.118)
+            self.assertIn("massFlowInlet", fn_block)
+            self.assertIn("massFlowOutlet", fn_block)
+            self.assertIn("type surfaceFieldValue;", fn_block)
+            self.assertIn("fields (phi);", fn_block)
+            self.assertNotIn("inlet_mass_flow_kg_s", parsed)
+            self.assertNotIn("mass_balance_error_percent", parsed)
+
+    def test_openfoam_mass_balance_postprocessing_incompressible_and_compressible(self) -> None:
+        from universal_dispatcher import _build_openfoam_function_objects, _parse_openfoam_postprocessing
+
+        # Multi-inlet / multi-outlet without walls (e.g. icoFoam or periodic duct)
+        fn_multi = _build_openfoam_function_objects(
+            "icoFoam",
+            {"inletA": "inlet", "inletB": "inlet", "outletMain": "outlet"},
+            rho=998.0,
+            velocity=2.0,
+            width=1.0,
+            height=0.2,
+            depth=0.2,
+            compressible=False,
+        )
+        self.assertIn("massFlowInlet_1", fn_multi)
+        self.assertIn("massFlowInlet_2", fn_multi)
+        self.assertIn("name inletA;", fn_multi)
+        self.assertIn("name inletB;", fn_multi)
+        self.assertIn("massFlowOutlet", fn_multi)
+        self.assertIn("name outletMain;", fn_multi)
+
+        # Incompressible volumetric phi (m^3/s) scaled by rho = 1000 kg/m^3, with numeric time folder sorting (100 > 20)
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            for time_name, val in [("20", -0.005), ("100", -0.003)]:
+                p = case_dir / "postProcessing" / "massFlowInlet_1" / time_name
+                p.mkdir(parents=True, exist_ok=True)
+                (p / "surfaceFieldValue.dat").write_text(
+                    f"# Time\tsum(phi)\n{time_name}\t{val}\n",
+                    encoding="utf-8",
+                )
+            p2 = case_dir / "postProcessing" / "massFlowInlet_2" / "100"
+            p2.mkdir(parents=True, exist_ok=True)
+            (p2 / "surfaceFieldValue.dat").write_text("# Time\tsum(phi)\n100\t-0.002\n", encoding="utf-8")
+
+            p_out = case_dir / "postProcessing" / "massFlowOutlet" / "100"
+            p_out.mkdir(parents=True, exist_ok=True)
+            (p_out / "surfaceFieldValue.dat").write_text("# Time\tsum(phi)\n100\t0.00495\n", encoding="utf-8")
+
+            parsed_incomp = _parse_openfoam_postprocessing(case_dir, rho=1000.0, phi_is_mass_flux=False)
+            self.assertAlmostEqual(parsed_incomp["inlet_mass_flow_kg_s"], 5.0, places=6)
+            self.assertAlmostEqual(parsed_incomp["outlet_mass_flow_kg_s"], 4.95, places=6)
+            self.assertAlmostEqual(parsed_incomp["mass_balance_net_kg_s"], -0.05, places=6)
+            self.assertAlmostEqual(parsed_incomp["mass_balance_error_kg_s"], 0.05, places=6)
+            self.assertAlmostEqual(parsed_incomp["mass_balance_error_percent"], 1.0, places=5)
+
+            # Compressible mass-flux phi (kg/s) must NOT multiply by rho
+            parsed_comp = _parse_openfoam_postprocessing(case_dir, rho=1000.0, phi_is_mass_flux=True)
+            self.assertAlmostEqual(parsed_comp["inlet_mass_flow_kg_s"], 0.005, places=6)
+            self.assertAlmostEqual(parsed_comp["outlet_mass_flow_kg_s"], 0.00495, places=6)
+            self.assertAlmostEqual(parsed_comp["mass_balance_error_percent"], 1.0, places=5)
+
+        # Zero-Mock gate: inlet-only must never fabricate outlet or conservation error
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            p_in = case_dir / "postProcessing" / "massFlowInlet" / "50"
+            p_in.mkdir(parents=True, exist_ok=True)
+            (p_in / "surfaceFieldValue.dat").write_text("# Time\tsum(phi)\n50\t-0.25\n", encoding="utf-8")
+            parsed_partial = _parse_openfoam_postprocessing(case_dir, rho=1.225, phi_is_mass_flux=False)
+            self.assertIn("inlet_mass_flow_kg_s", parsed_partial)
+            self.assertNotIn("outlet_mass_flow_kg_s", parsed_partial)
+            self.assertNotIn("mass_balance_error_percent", parsed_partial)
 
     def test_streaming_command_emits_live_openfoam_residuals(self) -> None:
         import sys

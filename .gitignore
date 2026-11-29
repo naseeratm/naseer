@@ -21,3 +21,5 @@ backend/.venv312/
 !src/data/
 jobs/
 audit_bundle/
+public/assets/aistudio/
+

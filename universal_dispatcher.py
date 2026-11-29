@@ -615,56 +615,147 @@ def _build_openfoam_function_objects(
     depth: float,
     compressible: bool,
 ) -> str:
-    """Build OpenFOAM v2406 native functionObjects for yPlus, wallShearStress, and aerodynamic forceCoeffs."""
-    supported = {"simpleFoam", "pimpleFoam", "rhoSimpleFoam", "rhoPimpleFoam", "buoyantSimpleFoam", "buoyantBoussinesqSimpleFoam"}
-    if solver_stem not in supported:
+    """Build OpenFOAM v2406 native functionObjects for wall diagnostics and inlet/outlet mass flow balance."""
+    wall_supported = {
+        "simpleFoam",
+        "pimpleFoam",
+        "rhoSimpleFoam",
+        "rhoPimpleFoam",
+        "buoyantSimpleFoam",
+        "buoyantPimpleFoam",
+        "buoyantBoussinesqSimpleFoam",
+        "buoyantBoussinesqPimpleFoam",
+    }
+    flux_supported = wall_supported | {"icoFoam", "pisoFoam", "interFoam"}
+    if solver_stem not in flux_supported:
         return ""
     wall_patches = [pname for pname, role in patch_roles.items() if role == "wall"]
-    if not wall_patches:
+    inlet_patches = [pname for pname, role in patch_roles.items() if role == "inlet"]
+    outlet_patches = [pname for pname, role in patch_roles.items() if role == "outlet"]
+    if not wall_patches and not inlet_patches and not outlet_patches:
         return ""
-    patches_str = " ".join(wall_patches)
-    p_name = "p_rgh" if solver_stem in {"buoyantSimpleFoam", "buoyantBoussinesqSimpleFoam"} else "p"
-    rho_block = "rho rho;" if (compressible or solver_stem == "buoyantSimpleFoam") else f"rho rhoInf; rhoInf {max(rho, 1e-6):.8g};"
-    mag_u = max(abs(velocity), 1e-3)
-    l_ref = max(width, height, 1e-4)
-    a_ref = max(height * depth, 1e-6)
-    return (
-        "\nfunctions\n{\n"
-        "  yPlus\n  {\n"
-        "    type yPlus;\n"
-        "    libs (fieldFunctionObjects);\n"
-        "    writeControl writeTime;\n"
-        "    writeFields false;\n"
-        f"    patches ({patches_str});\n"
-        "  }\n"
-        "  wallShearStress\n  {\n"
-        "    type wallShearStress;\n"
-        "    libs (fieldFunctionObjects);\n"
-        "    writeControl writeTime;\n"
-        "    writeFields false;\n"
-        f"    patches ({patches_str});\n"
-        "  }\n"
-        "  forceCoeffs\n  {\n"
-        "    type forceCoeffs;\n"
-        "    libs (forces);\n"
-        "    writeControl writeTime;\n"
-        f"    patches ({patches_str});\n"
-        f"    p {p_name};\n"
-        f"    {rho_block}\n"
-        "    liftDir (0 1 0);\n"
-        "    dragDir (1 0 0);\n"
-        "    pitchAxis (0 0 1);\n"
-        "    CofR (0 0 0);\n"
-        f"    magUInf {mag_u:.8g};\n"
-        f"    lRef {l_ref:.8g};\n"
-        f"    Aref {a_ref:.8g};\n"
-        "  }\n"
-        "}\n"
-    )
+
+    blocks: List[str] = []
+    if wall_patches and solver_stem in wall_supported:
+        patches_str = " ".join(wall_patches)
+        p_name = (
+            "p_rgh"
+            if solver_stem in {"buoyantSimpleFoam", "buoyantPimpleFoam", "buoyantBoussinesqSimpleFoam", "buoyantBoussinesqPimpleFoam"}
+            else "p"
+        )
+        rho_block = (
+            "rho rho;"
+            if (compressible or solver_stem in {"buoyantSimpleFoam", "buoyantPimpleFoam"})
+            else f"rho rhoInf; rhoInf {max(rho, 1e-6):.8g};"
+        )
+        mag_u = max(abs(velocity), 1e-3)
+        l_ref = max(width, height, 1e-4)
+        a_ref = max(height * depth, 1e-6)
+        blocks.append(
+            "  yPlus\n  {\n"
+            "    type yPlus;\n"
+            "    libs (fieldFunctionObjects);\n"
+            "    writeControl writeTime;\n"
+            "    writeFields false;\n"
+            f"    patches ({patches_str});\n"
+            "  }\n"
+            "  wallShearStress\n  {\n"
+            "    type wallShearStress;\n"
+            "    libs (fieldFunctionObjects);\n"
+            "    writeControl writeTime;\n"
+            "    writeFields false;\n"
+            f"    patches ({patches_str});\n"
+            "  }\n"
+            "  forceCoeffs\n  {\n"
+            "    type forceCoeffs;\n"
+            "    libs (forces);\n"
+            "    writeControl writeTime;\n"
+            f"    patches ({patches_str});\n"
+            f"    p {p_name};\n"
+            f"    {rho_block}\n"
+            "    liftDir (0 1 0);\n"
+            "    dragDir (1 0 0);\n"
+            "    pitchAxis (0 0 1);\n"
+            "    CofR (0 0 0);\n"
+            f"    magUInf {mag_u:.8g};\n"
+            f"    lRef {l_ref:.8g};\n"
+            f"    Aref {a_ref:.8g};\n"
+            "  }\n"
+        )
+
+    for idx, pname in enumerate(inlet_patches):
+        fn_name = "massFlowInlet" if len(inlet_patches) == 1 else f"massFlowInlet_{idx + 1}"
+        blocks.append(
+            f"  {fn_name}\n  {{\n"
+            "    type surfaceFieldValue;\n"
+            "    libs (fieldFunctionObjects);\n"
+            "    writeControl writeTime;\n"
+            "    writeFields false;\n"
+            "    log true;\n"
+            "    surfaceFormat none;\n"
+            "    regionType patch;\n"
+            f"    name {pname};\n"
+            "    operation sum;\n"
+            "    fields (phi);\n"
+            "  }\n"
+        )
+
+    for idx, pname in enumerate(outlet_patches):
+        fn_name = "massFlowOutlet" if len(outlet_patches) == 1 else f"massFlowOutlet_{idx + 1}"
+        blocks.append(
+            f"  {fn_name}\n  {{\n"
+            "    type surfaceFieldValue;\n"
+            "    libs (fieldFunctionObjects);\n"
+            "    writeControl writeTime;\n"
+            "    writeFields false;\n"
+            "    log true;\n"
+            "    surfaceFormat none;\n"
+            "    regionType patch;\n"
+            f"    name {pname};\n"
+            "    operation sum;\n"
+            "    fields (phi);\n"
+            "  }\n"
+        )
+
+    if not blocks:
+        return ""
+    return "\nfunctions\n{\n" + "".join(blocks) + "}\n"
 
 
-def _parse_openfoam_postprocessing(case_dir: Path) -> Dict[str, float]:
-    """Parse genuine OpenFOAM postProcessing/ files (yPlus, wallShearStress, forceCoeffs) without fabrication."""
+def _read_latest_surface_field_sum(fn_dir: Path) -> Optional[float]:
+    """Read the final numeric sum(phi) from OpenFOAM postProcessing/<fn>/<time>/surfaceFieldValue.dat."""
+    files = list(fn_dir.glob("*/surfaceFieldValue.dat"))
+    if not files:
+        return None
+
+    def _time_sort_key(path: Path) -> Tuple[int, float, str]:
+        try:
+            return (0, float(path.parent.name), path.parent.name)
+        except ValueError:
+            return (1, 0.0, path.parent.name)
+
+    files.sort(key=_time_sort_key)
+    last_val: Optional[float] = None
+    for raw_line in files[-1].read_text(encoding="utf-8", errors="replace").splitlines():
+        s = raw_line.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split()
+        if len(parts) >= 2:
+            try:
+                last_val = float(parts[-1])
+            except ValueError:
+                pass
+    return last_val
+
+
+def _parse_openfoam_postprocessing(
+    case_dir: Path,
+    *,
+    rho: float = 1.0,
+    phi_is_mass_flux: bool = False,
+) -> Dict[str, float]:
+    """Parse genuine OpenFOAM postProcessing/ files (yPlus, wallShearStress, forceCoeffs, massFlow surfaceFieldValue) without fabrication."""
     out: Dict[str, float] = {}
     pp = case_dir / "postProcessing"
     if not pp.exists():
@@ -739,6 +830,40 @@ def _parse_openfoam_postprocessing(case_dir: Path) -> Dict[str, float]:
                 out["drag_coefficient_cd"] = round(last_nums[cd_idx], 5)
             if cl_idx < len(last_nums):
                 out["lift_coefficient_cl"] = round(last_nums[cl_idx], 5)
+
+    # 4. surfaceFieldValue mass flow balance (massFlowInlet* & massFlowOutlet*)
+    inlet_fluxes: List[float] = []
+    outlet_fluxes: List[float] = []
+    for entry in sorted(pp.iterdir(), key=lambda p: p.name):
+        if not entry.is_dir():
+            continue
+        if entry.name == "massFlowInlet" or entry.name.startswith("massFlowInlet_"):
+            val = _read_latest_surface_field_sum(entry)
+            if val is not None:
+                inlet_fluxes.append(val)
+        elif entry.name == "massFlowOutlet" or entry.name.startswith("massFlowOutlet_"):
+            val = _read_latest_surface_field_sum(entry)
+            if val is not None:
+                outlet_fluxes.append(val)
+
+    flux_scale = 1.0 if phi_is_mass_flux else max(float(rho), 1e-9)
+    signed_inlet_kg_s: Optional[float] = None
+    signed_outlet_kg_s: Optional[float] = None
+    if inlet_fluxes:
+        signed_inlet_kg_s = sum(inlet_fluxes) * flux_scale
+        out["inlet_mass_flow_kg_s"] = round(abs(signed_inlet_kg_s), 8)
+    if outlet_fluxes:
+        signed_outlet_kg_s = sum(outlet_fluxes) * flux_scale
+        out["outlet_mass_flow_kg_s"] = round(abs(signed_outlet_kg_s), 8)
+    if signed_inlet_kg_s is not None and signed_outlet_kg_s is not None:
+        inlet_mag = abs(signed_inlet_kg_s)
+        outlet_mag = abs(signed_outlet_kg_s)
+        imbalance_kg_s = abs(inlet_mag - outlet_mag)
+        ref_flow = max(inlet_mag, outlet_mag)
+        err_pct = (imbalance_kg_s / ref_flow) * 100.0 if ref_flow > 1e-12 else 0.0
+        out["mass_balance_net_kg_s"] = round(signed_inlet_kg_s + signed_outlet_kg_s, 8)
+        out["mass_balance_error_kg_s"] = round(imbalance_kg_s, 8)
+        out["mass_balance_error_percent"] = round(err_pct, 5)
 
     return out
 
@@ -4053,9 +4178,16 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
     if mrf_info:
         integrals["mrf_omega_rad_s"] = round(float(mrf_info["omega_rad_s"]), 5)
         integrals["mrf_radius_m"] = round(float(mrf_info["radius_m"]), 5)
-    pp_metrics = _parse_openfoam_postprocessing(case_dir)
+    phi_is_mass_flux = bool(compressible or solver_stem in {"buoyantSimpleFoam", "buoyantPimpleFoam"})
+    pp_metrics = _parse_openfoam_postprocessing(
+        case_dir,
+        rho=fluid["rho"],
+        phi_is_mass_flux=phi_is_mass_flux,
+    )
     if pp_metrics:
         integrals.update(pp_metrics)
+        if pp_metrics.get("inlet_mass_flow_kg_s") is not None:
+            integrals["mass_flow_kg_s"] = round(float(pp_metrics["inlet_mass_flow_kg_s"]), 6)
 
     try:
         metrics = compute_openfoam_metrics(case_dir)
@@ -6231,11 +6363,27 @@ def resume_openfoam_case(parent_case_dir: str, resume_params: Mapping[str, Any])
             vtk_payload = {}
 
     metrics: Dict[str, Any] = {}
+    resumed_integrals: Dict[str, Any] = {}
     if not is_multiregion:
         try:
             metrics = compute_openfoam_metrics(new_case_dir)
         except Exception:
             metrics = {}
+        try:
+            rho_match = re.search(r"\brhoInf\s+([0-9.eE+-]+)\s*;", updated_ctrl)
+            resumed_rho = float(rho_match.group(1)) if rho_match else float(resume_params.get("rho", 1.0))
+            resumed_phi_is_mass = solver_name in {"rhoSimpleFoam", "rhoPimpleFoam", "sonicFoam", "buoyantSimpleFoam", "buoyantPimpleFoam"}
+            pp_resumed = _parse_openfoam_postprocessing(
+                new_case_dir,
+                rho=resumed_rho,
+                phi_is_mass_flux=resumed_phi_is_mass,
+            )
+            if pp_resumed:
+                resumed_integrals.update(pp_resumed)
+                if pp_resumed.get("inlet_mass_flow_kg_s") is not None:
+                    resumed_integrals["mass_flow_kg_s"] = round(float(pp_resumed["inlet_mass_flow_kg_s"]), 6)
+        except Exception:
+            pass
 
     elapsed_ms = round((perf_counter() - started) * 1000.0, 3)
     merged: Dict[str, Any] = {
@@ -6252,6 +6400,7 @@ def resume_openfoam_case(parent_case_dir: str, resume_params: Mapping[str, Any])
             "residuals": residuals,
         },
         "metrics": metrics,
+        "integrals": resumed_integrals,
         "vtk_data": vtk_payload,
         "logs": full_log.splitlines()[-150:],
         "artifacts": {

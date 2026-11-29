@@ -132,6 +132,11 @@ const STEP_TITLES: Record<WorkflowStep, string> = {
 
 const INTEGRAL_LABELS: Record<string, { label: string; unit: string }> = {
   mass_flow_kg_s: { label: 'Mass Flow Rate', unit: 'kg/s' },
+  inlet_mass_flow_kg_s: { label: 'Inlet Mass Flow (ṁ_in)', unit: 'kg/s' },
+  outlet_mass_flow_kg_s: { label: 'Outlet Mass Flow (ṁ_out)', unit: 'kg/s' },
+  mass_balance_net_kg_s: { label: 'Net Mass Flux (Σφ)', unit: 'kg/s' },
+  mass_balance_error_kg_s: { label: 'Mass Imbalance (|Δṁ|)', unit: 'kg/s' },
+  mass_balance_error_percent: { label: 'Mass Balance Error', unit: '%' },
   pressure_drop_pa: { label: 'Pressure Drop (ΔP)', unit: 'Pa' },
   max_velocity_mps: { label: 'Max Velocity', unit: 'm/s' },
   y_plus_min: { label: 'Wall y+ (Min)', unit: '-' },

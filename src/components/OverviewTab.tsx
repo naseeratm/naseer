@@ -29,6 +29,8 @@ import {
   Table as TableIcon,
   Zap,
   Box,
+  Scale,
+  AlertTriangle,
 } from 'lucide-react';
 import { ThesisProject } from '../types/thesis';
 import { EngineeringSchematicViewer } from './EngineeringSchematicViewer';
@@ -67,6 +69,39 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, 
 
   const solvedIntegrals = project.normalizedSolverResult?.integrals ?? {};
   const solvedValues = project.normalizedSolverResult?.values ?? {};
+
+  const finiteIntegral = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isFinite(value) ? value : null;
+
+  const inletMassFlowKgS = finiteIntegral(solvedIntegrals.inlet_mass_flow_kg_s ?? solvedValues.inlet_mass_flow_kg_s);
+  const outletMassFlowKgS = finiteIntegral(solvedIntegrals.outlet_mass_flow_kg_s ?? solvedValues.outlet_mass_flow_kg_s);
+  const hasRealMassBalance = inletMassFlowKgS !== null && outletMassFlowKgS !== null;
+  const massBalanceNetKgS = finiteIntegral(solvedIntegrals.mass_balance_net_kg_s ?? solvedValues.mass_balance_net_kg_s);
+  const massBalanceImbalanceKgS = hasRealMassBalance
+    ? (finiteIntegral(solvedIntegrals.mass_balance_error_kg_s ?? solvedValues.mass_balance_error_kg_s) ??
+      Math.abs(inletMassFlowKgS - outletMassFlowKgS))
+    : null;
+  const massBalanceErrorPct = hasRealMassBalance
+    ? (finiteIntegral(solvedIntegrals.mass_balance_error_percent ?? solvedValues.mass_balance_error_percent) ??
+      (() => {
+        const refFlow = Math.max(inletMassFlowKgS, outletMassFlowKgS);
+        return refFlow > 1e-12 ? (Math.abs(inletMassFlowKgS - outletMassFlowKgS) / refFlow) * 100 : 0;
+      })())
+    : null;
+  const isFluidMassBalanceApplicable =
+    isCFD ||
+    hasRealMassBalance ||
+    String(project.normalizedSolverResult?.physics || '').toUpperCase().includes('CFD') ||
+    String(project.normalizedSolverResult?.physics || '').toUpperCase().includes('CHT') ||
+    String(project.normalizedSolverResult?.physics || '').toUpperCase().includes('VOF') ||
+    String(project.softwareType || '').toLowerCase().includes('openfoam');
+
+  const formatMassFlux = (value: number): string => {
+    const abs = Math.abs(value);
+    if (abs === 0) return '0.0000';
+    if (abs < 1e-3 || abs >= 1e4) return value.toExponential(4);
+    return value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+  };
 
   const handleTriggerSolve = async () => {
     if (!onRunSolver) return;
@@ -1154,6 +1189,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, 
                     { label: 'معامل الحمل الحراري (h)', val: solvedIntegrals.heat_transfer_coeff_h ?? solvedValues.heat_transfer_coeff_h, unit: 'W/m²·K' },
                     { label: 'هبوط الضغط (Pressure Drop ΔP)', val: solvedIntegrals.pressure_drop_pa ?? solvedValues.pressure_drop, unit: 'Pa' },
                     { label: 'السرعة القصوى (Max Velocity)', val: solvedIntegrals.max_velocity_mps ?? solvedValues.max_velocity, unit: 'm/s' },
+                    { label: 'التدفق الكتلي للمدخل (Inlet ṁ)', val: inletMassFlowKgS ?? undefined, unit: 'kg/s' },
+                    { label: 'التدفق الكتلي للمخرج (Outlet ṁ)', val: outletMassFlowKgS ?? undefined, unit: 'kg/s' },
+                    { label: 'خطأ حفظ الكتلة (Mass Balance Error)', val: massBalanceErrorPct ?? undefined, unit: '%' },
                     { label: 'التدفق الكتلي (Mass Flow Rate)', val: solvedIntegrals.mass_flow_kg_s, unit: 'kg/s' },
                     { label: 'الحرارة المنقولة (Total Heat Q)', val: solvedIntegrals.total_heat_transfer_w ?? solvedValues.total_heat_transfer_w, unit: 'W' },
                     { label: 'أقصى إجهاد Von Mises', val: solvedIntegrals.max_von_mises_pa ?? solvedValues.von_mises_max_pa, unit: 'Pa' },
@@ -1191,6 +1229,194 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, 
           </div>
         )}
       </div>
+
+      {/* Material Mass Balance Visualization (Inlet vs Outlet Conservation Check — Zero-Mock OpenFOAM surfaceFieldValue) */}
+      {isFluidMassBalanceApplicable && (
+        <div className="bg-slate-900/85 rounded-xl border border-slate-800 p-5 shadow-lg space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400">
+                <Scale className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-white font-bold text-sm sm:text-base flex items-center gap-2">
+                  <span>موازنة الكتلة وحفظ التدفق (Material Mass Balance — Inlet vs Outlet)</span>
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  مقارنة معدل التدفق الكتلي الحقيقي بين حدود المدخل والمخرج من مخرجات OpenFOAM{' '}
+                  <span className="font-mono text-sky-300">surfaceFieldValue (phi)</span>
+                </p>
+              </div>
+            </div>
+
+            {hasRealMassBalance && massBalanceErrorPct !== null ? (
+              <span
+                className={`px-3 py-1 rounded-lg text-xs font-mono font-bold border flex items-center gap-1.5 ${
+                  massBalanceErrorPct < 1.0
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                    : massBalanceErrorPct < 5.0
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                    : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                }`}
+              >
+                {massBalanceErrorPct < 1.0 ? (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {massBalanceErrorPct < 1.0
+                    ? `متوازن كتلياً — CONSERVED (${massBalanceErrorPct.toFixed(3)}%)`
+                    : massBalanceErrorPct < 5.0
+                    ? `انحراف محدود — MARGINAL (${massBalanceErrorPct.toFixed(3)}%)`
+                    : `اختلال حفظ الكتلة — UNBALANCED (${massBalanceErrorPct.toFixed(3)}%)`}
+                </span>
+              </span>
+            ) : (
+              <span className="px-3 py-1 rounded-lg text-xs font-mono font-semibold bg-slate-950 text-slate-400 border border-slate-700">
+                بانتظار مخرجات OpenFOAM الحقيقية (Awaiting Flux Data)
+              </span>
+            )}
+          </div>
+
+          {hasRealMassBalance && inletMassFlowKgS !== null && outletMassFlowKgS !== null && massBalanceImbalanceKgS !== null && massBalanceErrorPct !== null ? (
+            (() => {
+              const maxFlux = Math.max(inletMassFlowKgS, outletMassFlowKgS, 1e-12);
+              const inletPctWidth = Math.min(100, Math.max(0, (inletMassFlowKgS / maxFlux) * 100));
+              const outletPctWidth = Math.min(100, Math.max(0, (outletMassFlowKgS / maxFlux) * 100));
+              const ratioPct = inletMassFlowKgS > 1e-12 ? (outletMassFlowKgS / inletMassFlowKgS) * 100 : 100;
+
+              return (
+                <div className="space-y-4">
+                  {/* 4 Key Conservation Metrics */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800">
+                      <span className="text-[11px] text-slate-400 block">التدفق الكتلي الداخل (Inlet ṁ_in)</span>
+                      <div className="font-mono text-base sm:text-lg font-bold text-sky-400 mt-1 tabular-nums direction-ltr text-left">
+                        {formatMassFlux(inletMassFlowKgS)} <span className="text-xs font-normal text-slate-400">kg/s</span>
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800">
+                      <span className="text-[11px] text-slate-400 block">التدفق الكتلي الخارج (Outlet ṁ_out)</span>
+                      <div className="font-mono text-base sm:text-lg font-bold text-emerald-400 mt-1 tabular-nums direction-ltr text-left">
+                        {formatMassFlux(outletMassFlowKgS)} <span className="text-xs font-normal text-slate-400">kg/s</span>
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800">
+                      <span className="text-[11px] text-slate-400 block">الفرق الكتلي الصافي (|ṁ_in − ṁ_out|)</span>
+                      <div className="font-mono text-base sm:text-lg font-bold text-amber-300 mt-1 tabular-nums direction-ltr text-left">
+                        {formatMassFlux(massBalanceImbalanceKgS)} <span className="text-xs font-normal text-slate-400">kg/s</span>
+                      </div>
+                      {massBalanceNetKgS !== null && (
+                        <span className="text-[10px] font-mono text-slate-500 block mt-0.5 direction-ltr text-left">
+                          Σφ = {massBalanceNetKgS >= 0 ? '+' : ''}
+                          {formatMassFlux(massBalanceNetKgS)} kg/s
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800">
+                      <span className="text-[11px] text-slate-400 block">نسبة خطأ حفظ الكتلة (Conservation Error)</span>
+                      <div
+                        className={`font-mono text-base sm:text-lg font-bold mt-1 tabular-nums direction-ltr text-left ${
+                          massBalanceErrorPct < 1.0
+                            ? 'text-emerald-400'
+                            : massBalanceErrorPct < 5.0
+                            ? 'text-amber-400'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {massBalanceErrorPct.toFixed(4)} <span className="text-xs font-normal text-slate-400">%</span>
+                      </div>
+                      <span className="text-[10px] font-mono text-slate-500 block mt-0.5 direction-ltr text-left">
+                        ṁ_out / ṁ_in = {ratioPct.toFixed(2)}%
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Comparative Bar Visualization */}
+                  <div className="bg-slate-950/80 p-4 rounded-xl border border-slate-800 space-y-3 direction-ltr text-left">
+                    <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+                      <span>Inlet vs Outlet Mass Flow Comparison (SI kg/s)</span>
+                      <span>Scale Max: {formatMassFlux(maxFlux)} kg/s</span>
+                    </div>
+
+                    {/* Inlet Bar */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs font-mono">
+                        <span className="text-sky-300 font-semibold">INLET (المدخل)</span>
+                        <span className="text-slate-200 font-bold tabular-nums">{formatMassFlux(inletMassFlowKgS)} kg/s</span>
+                      </div>
+                      <div className="h-3.5 w-full rounded-md bg-slate-900 border border-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-gradient-to-r from-sky-600 to-cyan-400 rounded-md transition-all duration-500"
+                          style={{ width: `${inletPctWidth}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Outlet Bar */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs font-mono">
+                        <span className="text-emerald-300 font-semibold">OUTLET (المخرج)</span>
+                        <span className="text-slate-200 font-bold tabular-nums">{formatMassFlux(outletMassFlowKgS)} kg/s</span>
+                      </div>
+                      <div className="h-3.5 w-full rounded-md bg-slate-900 border border-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-md transition-all duration-500 ${
+                            massBalanceErrorPct < 1.0
+                              ? 'bg-gradient-to-r from-emerald-600 to-teal-400'
+                              : massBalanceErrorPct < 5.0
+                              ? 'bg-gradient-to-r from-amber-600 to-yellow-400'
+                              : 'bg-gradient-to-r from-rose-600 to-orange-400'
+                          }`}
+                          style={{ width: `${outletPctWidth}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Scale Ruler */}
+                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 pt-1 border-t border-slate-800/80">
+                      <span>0%</span>
+                      <span>25%</span>
+                      <span>50%</span>
+                      <span>75%</span>
+                      <span>100% ({formatMassFlux(maxFlux)} kg/s)</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()
+          ) : (
+            <div className="bg-slate-950/70 rounded-xl border border-slate-800 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
+              <div className="space-y-1">
+                <p className="text-slate-200 font-semibold">
+                  لم يتم استلام قياسات تدفق المدخل والمخرج الحقيقية بعد (Zero-Mock Policy).
+                </p>
+                <p className="text-slate-400 leading-relaxed">
+                  يتم حساب موازنة الكتلة حصراً من ملفات{' '}
+                  <span className="font-mono text-sky-300">postProcessing/massFlowInlet</span> و{' '}
+                  <span className="font-mono text-emerald-300">postProcessing/massFlowOutlet</span>{' '}
+                  التي يولّدها OpenFOAM أثناء التشغيل الفعلي دون أي تقدير أو توليد وهمي في المتصفح.
+                </p>
+              </div>
+              {onRunSolver && (
+                <button
+                  type="button"
+                  onClick={handleTriggerSolve}
+                  disabled={isActivelyRunning}
+                  className="px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs flex items-center gap-1.5 shrink-0 transition-colors disabled:opacity-50"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>{isActivelyRunning ? 'جاري التنفيذ...' : 'تشغيل OpenFOAM لحساب الموازنة'}</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Abstract Section */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
