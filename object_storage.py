@@ -17,10 +17,12 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 SAFE_TASK_ID_PATTERN = re.compile(r"^[A-Za-z0-9._\-]{1,128}$")
+SAFE_WORKSPACE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
+SAFE_KEY_SEGMENT_PATTERN = re.compile(r"^[A-Za-z0-9._\-]{1,160}$")
 
 
 def _sha256_file(path: Path) -> str:
@@ -267,3 +269,156 @@ class ObjectStorageService:
                     }
                 )
         return items
+
+    def _resolve_workspace_key(self, workspace_id: str, relative_key: str) -> Tuple[str, str, Path]:
+        """Validate workspace_id and relative_key, enforcing strict workspaces/{workspace_id}/... confinement."""
+        ws = (workspace_id or "").strip()
+        if not ws or not SAFE_WORKSPACE_ID_PATTERN.match(ws) or ws in {".", ".."}:
+            raise ObjectStorageError(403, "Invalid workspace_id for tenant-isolated object storage.")
+
+        raw_key = (relative_key or "").strip()
+        if not raw_key or "\x00" in raw_key or "\\" in raw_key or raw_key.startswith("/"):
+            raise ObjectStorageError(403, "Invalid or unsafe relative storage key.")
+
+        segments = raw_key.split("/")
+        if segments[0].lower() == "workspaces":
+            raise ObjectStorageError(403, "Cross-workspace storage prefix is not permitted.")
+
+        clean_segments: List[str] = []
+        for seg in segments:
+            if not seg or seg in {".", ".."} or not SAFE_KEY_SEGMENT_PATTERN.match(seg):
+                raise ObjectStorageError(403, "Path traversal or unsafe segment in workspace storage key.")
+            clean_segments.append(seg)
+
+        rel_posix = "/".join(clean_segments)
+        object_key = f"workspaces/{ws}/{rel_posix}"
+        ws_root = (self.local_archive_dir / "workspaces" / ws).resolve()
+        if not ws_root.is_relative_to(self.local_archive_dir):
+            raise ObjectStorageError(403, "Workspace storage root escapes archive directory.")
+
+        local_target = (ws_root / Path(*clean_segments)).resolve()
+        if not local_target.is_relative_to(ws_root):
+            raise ObjectStorageError(403, "Resolved storage path escapes tenant workspace root.")
+
+        return ws, object_key, local_target
+
+    def put_workspace_bytes(
+        self,
+        workspace_id: str,
+        relative_key: str,
+        raw_bytes: bytes,
+        content_type: str = "application/octet-stream",
+    ) -> Dict[str, Any]:
+        """Persist raw bytes strictly inside workspaces/{workspace_id}/{relative_key} (S3/MinIO or local volume)."""
+        if not isinstance(raw_bytes, (bytes, bytearray)):
+            raise ObjectStorageError(400, "raw_bytes payload must be bytes.")
+        data = bytes(raw_bytes)
+        ws, object_key, local_target = self._resolve_workspace_key(workspace_id, relative_key)
+        sha256 = hashlib.sha256(data).hexdigest()
+        size_bytes = len(data)
+        cfg = self._s3_config()
+
+        if cfg["bucket"]:
+            client = self._create_boto_client()
+            try:
+                client.put_object(
+                    Bucket=cfg["bucket"],
+                    Key=object_key,
+                    Body=data,
+                    ContentType=content_type or "application/octet-stream",
+                    Metadata={"workspace-id": ws, "sha256": sha256},
+                )
+            except Exception as exc:
+                raise ObjectStorageError(502, f"S3/MinIO workspace object write failed: {exc}") from exc
+            return {
+                "backend": "s3",
+                "uri": f"s3://{cfg['bucket']}/{object_key}",
+                "key": object_key,
+                "size_bytes": size_bytes,
+                "sha256": sha256,
+            }
+
+        local_target.parent.mkdir(parents=True, exist_ok=True)
+        local_target.write_bytes(data)
+        return {
+            "backend": "local",
+            "uri": str(local_target),
+            "key": object_key,
+            "size_bytes": size_bytes,
+            "sha256": sha256,
+        }
+
+    def get_workspace_bytes(self, workspace_id: str, relative_key: str) -> bytes:
+        """Read bytes strictly from workspaces/{workspace_id}/{relative_key} (S3/MinIO or local volume)."""
+        _ws, object_key, local_target = self._resolve_workspace_key(workspace_id, relative_key)
+        cfg = self._s3_config()
+
+        if cfg["bucket"]:
+            client = self._create_boto_client()
+            try:
+                resp = client.get_object(Bucket=cfg["bucket"], Key=object_key)
+                body = resp.get("Body")
+                return body.read() if body is not None else b""
+            except Exception as exc:
+                err_code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+                if err_code in {"NoSuchKey", "404", "NotFound"}:
+                    raise ObjectStorageError(404, f"Workspace object '{relative_key}' not found.") from exc
+                raise ObjectStorageError(502, f"S3/MinIO workspace object read failed: {exc}") from exc
+
+        if not local_target.is_file() or local_target.is_symlink():
+            raise ObjectStorageError(404, f"Workspace object '{relative_key}' not found.")
+        return local_target.read_bytes()
+
+    def delete_workspace_prefix(self, workspace_id: str, relative_prefix: str) -> int:
+        """Delete objects under workspaces/{workspace_id}/{relative_prefix}/ safely within tenant boundaries."""
+        clean_prefix = (relative_prefix or "").strip().strip("/")
+        ws, object_key, local_target = self._resolve_workspace_key(workspace_id, f"{clean_prefix}/_anchor")
+        prefix_key = object_key.rsplit("/", 1)[0] + "/"
+        local_dir = local_target.parent
+        ws_root = (self.local_archive_dir / "workspaces" / ws).resolve()
+        cfg = self._s3_config()
+
+        deleted = 0
+        if cfg["bucket"]:
+            try:
+                client = self._create_boto_client()
+                resp = client.list_objects_v2(Bucket=cfg["bucket"], Prefix=prefix_key)
+                keys = [{"Key": obj["Key"]} for obj in resp.get("Contents", []) if obj.get("Key")]
+                if keys:
+                    client.delete_objects(Bucket=cfg["bucket"], Delete={"Objects": keys})
+                    deleted += len(keys)
+            except Exception:
+                pass
+
+        if local_dir.exists() and local_dir.is_dir() and local_dir.is_relative_to(ws_root):
+            for item in sorted(local_dir.rglob("*"), reverse=True):
+                try:
+                    if item.is_file() or item.is_symlink():
+                        item.unlink(missing_ok=True)
+                        deleted += 1
+                    elif item.is_dir():
+                        item.rmdir()
+                except OSError:
+                    pass
+            try:
+                local_dir.rmdir()
+            except OSError:
+                pass
+        return deleted
+
+    def get_workspace_uploads_bytes(self, workspace_id: str) -> int:
+        """Compute real bytes stored under workspaces/{workspace_id}/uploads/ (excluding project revision backups)."""
+        ws = (workspace_id or "").strip()
+        if not ws or not SAFE_WORKSPACE_ID_PATTERN.match(ws) or ws in {".", ".."}:
+            return 0
+        uploads_dir = (self.local_archive_dir / "workspaces" / ws / "uploads").resolve()
+        if not uploads_dir.is_relative_to(self.local_archive_dir) or not uploads_dir.is_dir():
+            return 0
+        total = 0
+        for item in uploads_dir.rglob("*"):
+            try:
+                if item.is_file() and not item.is_symlink():
+                    total += item.stat().st_size
+            except OSError:
+                continue
+        return total

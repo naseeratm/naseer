@@ -1,30 +1,45 @@
 import React, { useState, useRef } from 'react';
 import {
   AlertTriangle,
+  Archive,
   ArrowRight,
   Award,
   Building2,
   CheckCircle2,
+  Clock,
   Cpu,
+  Database,
   Download,
   ExternalLink,
   Flame,
   FlaskConical,
   FolderOpen,
+  GitBranch,
+  HardDrive,
+  History,
   Layers,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
   Upload,
   User,
+  UserPlus,
+  Users,
   Wind,
   X,
   Zap,
 } from 'lucide-react';
-import { ThesisProject } from '../types/thesis';
+import {
+  ProjectCollaboratorRole,
+  ProjectCollaboratorsResponse,
+  ProjectRevisionSummary,
+  ThesisProject,
+  WorkspaceQuotaStatus,
+} from '../types/thesis';
 import { VV_BENCHMARK_TEMPLATES, VVBenchmarkTemplate } from '../data/vvBenchmarks';
 import { exportToJournalHTML, exportToWordDocument, hasRealSimulationRun } from '../utils/exporter';
 
@@ -33,23 +48,59 @@ interface ProjectsLibraryModalProps {
   onClose: () => void;
   projects: ThesisProject[];
   currentProjectId?: string;
+  quota?: WorkspaceQuotaStatus | null;
+  serverOfflineError?: string | null;
+  isLoadingProjects?: boolean;
+  legacyLocalCount?: number;
+  isMigratingLegacy?: boolean;
+  onMigrateLegacyProjects?: () => Promise<void>;
+  onRefreshProjects?: () => Promise<void>;
   onSelectProject: (project: ThesisProject) => void;
   onSelectBenchmarkTemplate?: (template: VVBenchmarkTemplate) => void;
   onStartBlankProject: () => void;
   onOpenNewProjectWizard?: () => void;
-  onDeleteProject?: (projectId: string) => void;
+  onDeleteProject?: (projectId: string) => void | Promise<void>;
   onClearCustomProjects?: () => void;
-  onImportProject?: (project: ThesisProject) => void;
+  onImportProject?: (project: ThesisProject) => void | Promise<void>;
+  onImportBundle?: (file: File) => Promise<void>;
+  onExportBundle?: (projectId: string, title: string) => Promise<void>;
+  onLoadRevisions?: (projectId: string) => Promise<ProjectRevisionSummary[]>;
+  onRestoreRevision?: (projectId: string, revisionId: string) => Promise<void>;
+  onLoadCollaborators?: (projectId: string) => Promise<ProjectCollaboratorsResponse>;
+  onInviteCollaborator?: (
+    projectId: string,
+    email: string,
+    role: ProjectCollaboratorRole,
+  ) => Promise<ProjectCollaboratorsResponse>;
+  onRemoveCollaborator?: (
+    projectId: string,
+    email: string,
+  ) => Promise<ProjectCollaboratorsResponse>;
   onOpenVVCertification?: () => void;
 }
 
 type LibraryTab = 'saved' | 'benchmarks';
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
   isOpen,
   onClose,
   projects,
   currentProjectId,
+  quota,
+  serverOfflineError,
+  isLoadingProjects = false,
+  legacyLocalCount = 0,
+  isMigratingLegacy = false,
+  onMigrateLegacyProjects,
+  onRefreshProjects,
   onSelectProject,
   onSelectBenchmarkTemplate,
   onStartBlankProject,
@@ -57,14 +108,36 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
   onDeleteProject,
   onClearCustomProjects,
   onImportProject,
+  onImportBundle,
+  onExportBundle,
+  onLoadRevisions,
+  onRestoreRevision,
+  onLoadCollaborators,
+  onInviteCollaborator,
+  onRemoveCollaborator,
   onOpenVVCertification,
 }) => {
   const [activeTab, setActiveTab] = useState<LibraryTab>('saved');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedField, setSelectedField] = useState<string>('all');
   const [confirmReset, setConfirmReset] = useState(false);
-  const [importError, setImportError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [isImportingBundle, setIsImportingBundle] = useState(false);
+  const [exportingProjectId, setExportingProjectId] = useState<string | null>(null);
+  const [expandedLineageId, setExpandedLineageId] = useState<string | null>(null);
+  const [revisionsByProject, setRevisionsByProject] = useState<Record<string, ProjectRevisionSummary[]>>({});
+  const [loadingLineageId, setLoadingLineageId] = useState<string | null>(null);
+  const [restoringRevisionId, setRestoringRevisionId] = useState<string | null>(null);
+  const [expandedCollabId, setExpandedCollabId] = useState<string | null>(null);
+  const [collabDataByProject, setCollabDataByProject] = useState<Record<string, ProjectCollaboratorsResponse>>({});
+  const [loadingCollabId, setLoadingCollabId] = useState<string | null>(null);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<ProjectCollaboratorRole>('viewer');
+  const [isSubmittingCollab, setIsSubmittingCollab] = useState(false);
+  const [removingCollabEmail, setRemovingCollabEmail] = useState<string | null>(null);
+  const [collabFeedback, setCollabFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const bundleInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
 
@@ -148,24 +221,176 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setImportError(null);
+    setActionError(null);
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       try {
         const parsed = JSON.parse(event.target?.result as string);
         const importedList: ThesisProject[] = Array.isArray(parsed) ? parsed : [parsed];
         if (importedList.length === 0 || !importedList[0]?.title) {
-          setImportError('الملف لا يحتوي على بنية مشروع CAE صالحة.');
+          setActionError('الملف لا يحتوي على بنية مشروع CAE صالحة.');
           return;
         }
-        onImportProject?.(importedList[0]);
-      } catch {
-        setImportError('تعذر قراءة ملف JSON: يرجى التأكد من سلامة تنسيق الملف.');
+        await onImportProject?.(importedList[0]);
+      } catch (err) {
+        setActionError(
+          err instanceof Error
+            ? err.message
+            : 'تعذر قراءة ملف JSON: يرجى التأكد من سلامة تنسيق الملف.',
+        );
       }
     };
     reader.readAsText(file);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
+
+  const handleImportBundleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !onImportBundle) return;
+    setActionError(null);
+    setIsImportingBundle(true);
+    try {
+      await onImportBundle(file);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'فشل استيراد حزمة .naseer.zip');
+    } finally {
+      setIsImportingBundle(false);
+      if (bundleInputRef.current) bundleInputRef.current.value = '';
+    }
+  };
+
+  const handleToggleLineage = async (projectId: string) => {
+    if (expandedLineageId === projectId) {
+      setExpandedLineageId(null);
+      return;
+    }
+    setExpandedLineageId(projectId);
+    if (!onLoadRevisions) return;
+    setLoadingLineageId(projectId);
+    setActionError(null);
+    try {
+      const list = await onLoadRevisions(projectId);
+      setRevisionsByProject((prev) => ({ ...prev, [projectId]: list }));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر تحميل سجل المراجعات لهذا المشروع.');
+    } finally {
+      setLoadingLineageId(null);
+    }
+  };
+
+  const handleRestoreRevClick = async (projectId: string, revisionId: string) => {
+    if (!onRestoreRevision) return;
+    setRestoringRevisionId(revisionId);
+    setActionError(null);
+    try {
+      await onRestoreRevision(projectId, revisionId);
+      if (onLoadRevisions) {
+        const refreshed = await onLoadRevisions(projectId);
+        setRevisionsByProject((prev) => ({ ...prev, [projectId]: refreshed }));
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'فشل استعادة المراجعة.');
+    } finally {
+      setRestoringRevisionId(null);
+    }
+  };
+
+  const handleExportBundleClick = async (projectId: string, title: string) => {
+    if (!onExportBundle) return;
+    setExportingProjectId(projectId);
+    setActionError(null);
+    try {
+      await onExportBundle(projectId, title);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'فشل تصدير حزمة .naseer.zip');
+    } finally {
+      setExportingProjectId(null);
+    }
+  };
+
+  const handleToggleCollaborators = async (projectId: string) => {
+    if (expandedCollabId === projectId) {
+      setExpandedCollabId(null);
+      setCollabFeedback(null);
+      return;
+    }
+    setExpandedCollabId(projectId);
+    setCollabFeedback(null);
+    setInviteEmail('');
+    setInviteRole('viewer');
+    if (!onLoadCollaborators) return;
+    setLoadingCollabId(projectId);
+    setActionError(null);
+    try {
+      const resp = await onLoadCollaborators(projectId);
+      setCollabDataByProject((prev) => ({ ...prev, [projectId]: resp }));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر تحميل قائمة المتعاونين لهذا المشروع.');
+    } finally {
+      setLoadingCollabId(null);
+    }
+  };
+
+  const handleInviteSubmit = async (e: React.FormEvent, projectId: string) => {
+    e.preventDefault();
+    if (!onInviteCollaborator) return;
+    const trimmed = inviteEmail.trim();
+    if (!trimmed) {
+      setActionError('يرجى إدخال البريد الإلكتروني للمستخدم داخل مساحة العمل.');
+      return;
+    }
+    setIsSubmittingCollab(true);
+    setActionError(null);
+    setCollabFeedback(null);
+    try {
+      const updated = await onInviteCollaborator(projectId, trimmed, inviteRole);
+      setCollabDataByProject((prev) => ({ ...prev, [projectId]: updated }));
+      setInviteEmail('');
+      setCollabFeedback(`تم منح ${trimmed} صلاحية ${inviteRole === 'editor' ? 'محرر (Editor)' : 'مشاهد (Viewer)'} بنجاح.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر دعوة المتعاون.');
+    } finally {
+      setIsSubmittingCollab(false);
+    }
+  };
+
+  const handleChangeCollaboratorRole = async (
+    projectId: string,
+    email: string,
+    newRole: ProjectCollaboratorRole,
+  ) => {
+    if (!onInviteCollaborator) return;
+    setIsSubmittingCollab(true);
+    setActionError(null);
+    setCollabFeedback(null);
+    try {
+      const updated = await onInviteCollaborator(projectId, email, newRole);
+      setCollabDataByProject((prev) => ({ ...prev, [projectId]: updated }));
+      setCollabFeedback(`تم تحديث صلاحية ${email} إلى ${newRole === 'editor' ? 'محرر (Editor)' : 'مشاهد (Viewer)'}.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر تحديث صلاحية المتعاون.');
+    } finally {
+      setIsSubmittingCollab(false);
+    }
+  };
+
+  const handleRemoveCollaboratorClick = async (projectId: string, email: string) => {
+    if (!onRemoveCollaborator) return;
+    setRemovingCollabEmail(email);
+    setActionError(null);
+    setCollabFeedback(null);
+    try {
+      const updated = await onRemoveCollaborator(projectId, email);
+      setCollabDataByProject((prev) => ({ ...prev, [projectId]: updated }));
+      setCollabFeedback(`تمت إزالة صلاحية وصول ${email} بنجاح.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر إزالة المتعاون.');
+    } finally {
+      setRemovingCollabEmail(null);
+    }
+  };
+
+  const quotaPct = quota ? Math.min(100, Math.max(0, quota.usage_percent)) : 0;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-200">
@@ -176,27 +401,36 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
         className="hidden"
         onChange={handleImportFile}
       />
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+      <input
+        ref={bundleInputRef}
+        type="file"
+        accept=".zip,.naseer.zip"
+        className="hidden"
+        onChange={handleImportBundleFile}
+      />
+      <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-5xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Modal Header */}
         <div className="px-6 py-5 border-b border-slate-800 flex items-center justify-between bg-slate-900/90 gap-4">
           <div className="flex items-center gap-3.5">
             <div className="w-11 h-11 rounded-2xl bg-sky-500/10 border border-sky-500/30 text-sky-400 flex items-center justify-center shadow-lg shadow-sky-950/50">
-              <FolderOpen className="w-6 h-6" />
+              <Database className="w-6 h-6" />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg sm:text-xl font-bold text-slate-100">
-                  إدارة المشاريع وقوالب التحقق القياسية (Projects &amp; V&amp;V Hub)
+                  إدارة المشاريع السحابية وسجل المراجعات (Enterprise Projects &amp; V&amp;V Hub)
                 </h2>
                 <span className="px-2 py-0.5 rounded text-[11px] font-bold font-mono bg-slate-800 text-slate-300 border border-slate-700">
-                  {projects.length} مشروع محفوظ
+                  {projects.length} مشروع
                 </span>
-                <span className="px-2 py-0.5 rounded text-[11px] font-bold font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  {VV_BENCHMARK_TEMPLATES.length} قوالب V&amp;V حية
-                </span>
+                {quota && (
+                  <span className="px-2 py-0.5 rounded text-[11px] font-bold font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                    WS: {quota.workspace_id}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                إدارة مشاريعك المحفوظة أو تحميل القوالب الـ 6 القياسية الموحّدة (صفر نتائج مسبقة) لاختبار OpenFOAM و CalculiX و ElmerFEM حياً
+                حفظ مؤسسي متعدد المستأجرين في قاعدة البيانات + تتبع الإصدارات غير التدميري (Lineage) + حزم <code className="font-mono text-sky-300">.naseer.zip</code> الموقّعة ببصمة SHA-256
               </p>
             </div>
           </div>
@@ -210,6 +444,67 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
           </button>
         </div>
 
+        {/* Workspace Storage Quota Bar (Real Backend Telemetry) */}
+        {quota && (
+          <div className="px-6 py-3 bg-slate-950/90 border-b border-slate-800/90 flex flex-wrap items-center justify-between gap-4 text-xs">
+            <div className="flex items-center gap-2.5 min-w-[220px]">
+              <HardDrive className="w-4 h-4 text-sky-400 shrink-0" />
+              <div>
+                <span className="text-slate-300 font-bold block">حصة تخزين مساحة العمل (Workspace Storage Quota)</span>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {quota.project_count} projects · {quota.revision_count} revisions
+                </span>
+              </div>
+            </div>
+
+            <div className="flex-1 min-w-[220px] max-w-md space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-mono">
+                <span className="text-slate-300">
+                  {formatBytes(quota.used_bytes)} / {formatBytes(quota.quota_bytes)}
+                </span>
+                <span
+                  className={
+                    quotaPct >= 90
+                      ? 'text-rose-400 font-bold'
+                      : quotaPct >= 75
+                      ? 'text-amber-400 font-bold'
+                      : 'text-emerald-400 font-bold'
+                  }
+                >
+                  {quota.usage_percent.toFixed(2)}%
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-slate-900 border border-slate-800 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    quotaPct >= 90
+                      ? 'bg-rose-500'
+                      : quotaPct >= 75
+                      ? 'bg-amber-500'
+                      : 'bg-gradient-to-r from-sky-500 to-emerald-400'
+                  }`}
+                  style={{ width: `${Math.max(quota.used_bytes > 0 ? 2 : 0, quotaPct)}%` }}
+                />
+              </div>
+            </div>
+
+            {onRefreshProjects && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActionError(null);
+                  onRefreshProjects();
+                }}
+                disabled={isLoadingProjects}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingProjects ? 'animate-spin text-sky-400' : ''}`} />
+                <span>تحديث</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Primary Mode Tabs */}
         <div className="px-6 pt-3 bg-slate-950/80 border-b border-slate-800 flex items-center gap-2">
           <button
@@ -222,7 +517,7 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
             }`}
           >
             <FolderOpen className="w-4 h-4" />
-            <span>مشاريعي المحفوظة ({projects.length})</span>
+            <span>مشاريع مساحة العمل ({projects.length})</span>
           </button>
           <button
             type="button"
@@ -238,16 +533,72 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
           </button>
         </div>
 
-        {/* Inline Import Error Banner (No window.alert) */}
-        {importError && (
-          <div className="mx-6 mt-4 flex items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-2.5 text-xs text-rose-200">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-              <span>{importError}</span>
+        {/* Server Offline / Unreachable Warning (Zero-Mock Honesty) */}
+        {serverOfflineError && (
+          <div className="mx-6 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-950/40 px-4 py-3 text-xs text-amber-100">
+            <div className="flex items-center gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <div>
+                <strong className="block text-amber-200">تعذر الاتصال بقاعدة بيانات الخادم (Docker FastAPI :8000)</strong>
+                <span className="text-amber-200/80">{serverOfflineError}</span>
+              </div>
+            </div>
+            {onRefreshProjects && (
+              <button
+                type="button"
+                onClick={() => onRefreshProjects()}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>إعادة المحاولة</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Legacy localStorage One-Time Migration Banner */}
+        {legacyLocalCount > 0 && onMigrateLegacyProjects && (
+          <div className="mx-6 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/40 bg-sky-950/40 px-4 py-3 text-xs text-sky-100">
+            <div className="flex items-center gap-2.5">
+              <Database className="w-4 h-4 text-sky-400 shrink-0" />
+              <div>
+                <strong className="block text-sky-200">
+                  تم اكتشاف {legacyLocalCount} مشروع محفوظ سابقاً في التخزين المحلي للمتصفح (Legacy localStorage)
+                </strong>
+                <span className="text-sky-200/80">
+                  انقلها بنقرة واحدة إلى قاعدة بيانات الخادم للاستفادة من سجل المراجعات وحزم .naseer.zip ثم تنظيف المتصفح.
+                </span>
+              </div>
             </div>
             <button
               type="button"
-              onClick={() => setImportError(null)}
+              onClick={async () => {
+                setActionError(null);
+                try {
+                  await onMigrateLegacyProjects();
+                } catch (err) {
+                  setActionError(err instanceof Error ? err.message : 'فشل ترحيل المشاريع المحلية.');
+                }
+              }}
+              disabled={isMigratingLegacy}
+              className="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px] flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>{isMigratingLegacy ? 'جاري الترحيل...' : 'ترحيل إلى قاعدة البيانات الآن'}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Inline Action Error Banner */}
+        {actionError && (
+          <div className="mx-6 mt-4 flex items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-2.5 text-xs text-rose-200">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{actionError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
               className="text-rose-300 hover:text-white"
               aria-label="إغلاق التنبيه"
             >
@@ -311,31 +662,44 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  onClick={handleExportJSON}
-                  disabled={projects.length === 0}
-                  className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold flex items-center gap-1 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  title="تصدير نسخة احتياطية من المشاريع المحفوظة (JSON)"
-                >
-                  <Download className="w-3.5 h-3.5 text-sky-400" />
-                  <span className="hidden sm:inline">تصدير JSON</span>
-                </button>
+                {onImportBundle && (
+                  <button
+                    type="button"
+                    onClick={() => bundleInputRef.current?.click()}
+                    disabled={isImportingBundle}
+                    className="px-2.5 py-1.5 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-200 border border-indigo-500/40 text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                    title="استيراد حزمة مشروع محمولة وموقّعة (.naseer.zip)"
+                  >
+                    <Archive className="w-3.5 h-3.5 text-indigo-300" />
+                    <span>{isImportingBundle ? 'جاري الاستيراد...' : 'استيراد .naseer.zip'}</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold flex items-center gap-1 transition-colors"
-                  title="استيراد مشروع من ملف JSON"
+                  title="استيراد مشروع من ملف JSON وحفظه على الخادم"
                 >
                   <Upload className="w-3.5 h-3.5 text-emerald-400" />
                   <span className="hidden sm:inline">استيراد JSON</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={handleExportJSON}
+                  disabled={projects.length === 0}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold flex items-center gap-1 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="تصدير نسخة احتياطية JSON"
+                >
+                  <Download className="w-3.5 h-3.5 text-sky-400" />
+                  <span className="hidden sm:inline">تصدير JSON</span>
+                </button>
+
                 {onClearCustomProjects &&
                   (confirmReset ? (
                     <div className="flex items-center gap-1.5 bg-rose-950/80 border border-rose-500/60 px-2 py-1 rounded-xl">
-                      <span className="text-[11px] text-rose-200 font-bold">حذف كافة المشاريع المحفوظة؟</span>
+                      <span className="text-[11px] text-rose-200 font-bold">إعادة تعيين الجلسة؟</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -344,7 +708,7 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
                         }}
                         className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]"
                       >
-                        تأكيد الحذف
+                        تأكيد
                       </button>
                       <button
                         type="button"
@@ -358,10 +722,10 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setConfirmReset(true)}
-                      className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/40 text-xs font-bold flex items-center gap-1.5 transition-colors"
+                      className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/40 text-xs font-bold flex items-center gap-1 transition-colors"
                     >
                       <RotateCcw className="w-3.5 h-3.5 text-rose-400" />
-                      <span>تصفير المنصة</span>
+                      <span className="hidden md:inline">تصفير الواجهة</span>
                     </button>
                   ))}
               </div>
@@ -369,17 +733,22 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
 
             {/* Saved Projects List */}
             <div className="p-6 overflow-y-auto space-y-4 flex-1">
-              {filteredProjects.length === 0 ? (
+              {isLoadingProjects && projects.length === 0 ? (
+                <div className="text-center py-12 text-slate-400 space-y-2">
+                  <RefreshCw className="w-8 h-8 text-sky-400 animate-spin mx-auto" />
+                  <p className="text-sm font-semibold text-slate-300">جاري تحميل مشاريع مساحة العمل من قاعدة البيانات...</p>
+                </div>
+              ) : filteredProjects.length === 0 ? (
                 <div className="text-center py-12 text-slate-400 space-y-3">
                   <FolderOpen className="w-12 h-12 text-slate-600 mx-auto" />
                   <p className="text-sm font-semibold text-slate-300">
                     {projects.length === 0
-                      ? 'لا توجد مشاريع محفوظة بعد'
+                      ? 'لا توجد مشاريع محفوظة في مساحة العمل هذه بعد'
                       : 'لم يتم العثور على مشروع يطابق معايير البحث'}
                   </p>
                   <p className="text-xs text-slate-500 max-w-md mx-auto">
                     {projects.length === 0
-                      ? 'يمكنك إنشاء مشروع جديد، استيراد ملف JSON، أو الانتقال إلى تبويب «قوالب التحقق القياسية V&V» لاختبار المحركات الحقيقية فوراً.'
+                      ? 'أنشئ مشروعاً جديداً، استورد حزمة .naseer.zip، أو افتح «قوالب التحقق القياسية V&V» لاختبار المحركات الحقيقية فوراً.'
                       : 'جرّب تعديل نص البحث أو إزالة التصفية.'}
                   </p>
                   <div className="flex items-center justify-center gap-2 pt-2">
@@ -410,6 +779,15 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
                 filteredProjects.map((proj) => {
                   const isCurrent = proj.id === currentProjectId;
                   const solved = hasRealSimulationRun(proj);
+                  const revNumber = proj.serverRevisionNumber ?? proj.serverRevisionCount ?? null;
+                  const isServerPersisted = revNumber !== null;
+                  const accessRole = proj.serverAccessRole || 'owner';
+                  const collabCount = proj.serverCollaboratorCount ?? 0;
+                  const isLineageOpen = expandedLineageId === proj.id;
+                  const isCollabOpen = expandedCollabId === proj.id;
+                  const revList = revisionsByProject[proj.id] || [];
+                  const collabInfo = collabDataByProject[proj.id];
+
                   return (
                     <div
                       key={proj.id}
@@ -425,6 +803,29 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
                             {getDomainIcon(proj.field)}
                           </div>
                           {getDomainBadge(proj.field)}
+                          {isServerPersisted && (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 flex items-center gap-1">
+                              <GitBranch className="w-3 h-3" />
+                              <span>Rev #{revNumber}</span>
+                            </span>
+                          )}
+                          {isServerPersisted && (
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                                accessRole === 'owner'
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                  : accessRole === 'editor'
+                                    ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                    : 'bg-slate-800 text-slate-300 border-slate-600'
+                              }`}
+                            >
+                              {accessRole === 'owner'
+                                ? 'Owner · مالك'
+                                : accessRole === 'editor'
+                                  ? 'Editor · محرر'
+                                  : 'Viewer · مشاهد فقط'}
+                            </span>
+                          )}
                           <span
                             className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
                               solved
@@ -437,13 +838,26 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
                         </div>
 
                         <div className="flex items-center gap-2 text-xs">
+                          {typeof proj.serverStorageBytes === 'number' && proj.serverStorageBytes > 0 && (
+                            <span className="text-slate-400 font-mono text-[11px]">
+                              {formatBytes(proj.serverStorageBytes)}
+                            </span>
+                          )}
                           {isCurrent && (
                             <span className="flex items-center gap-1 text-emerald-400 font-bold px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 font-mono text-[11px]">
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               <span>المشروع النشط</span>
                             </span>
                           )}
-                          <span className="text-slate-400 font-mono text-[11px]">{proj.date || '2026'}</span>
+                          <span className="text-slate-400 font-mono text-[11px]">
+                            {proj.serverUpdatedAt
+                              ? new Date(proj.serverUpdatedAt).toLocaleDateString('ar-EG', {
+                                  year: 'numeric',
+                                  month: 'short',
+                                  day: 'numeric',
+                                })
+                              : proj.date || '2026'}
+                          </span>
                         </div>
                       </div>
 
@@ -474,8 +888,266 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
                         </div>
                       </div>
 
+                      {/* Expandable Revision Lineage Panel */}
+                      {isLineageOpen && (
+                        <div className="rounded-xl border border-indigo-500/30 bg-slate-900/95 p-3.5 space-y-2.5 text-xs">
+                          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                            <span className="font-bold text-indigo-300 flex items-center gap-1.5">
+                              <History className="w-3.5 h-3.5" />
+                              <span>سجل المراجعات والتتبع غير التدميري (Immutable Revision Lineage)</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedLineageId(null)}
+                              className="text-slate-400 hover:text-white text-[11px]"
+                            >
+                              إخفاء
+                            </button>
+                          </div>
+
+                          {loadingLineageId === proj.id ? (
+                            <div className="py-3 text-center text-slate-400 flex items-center justify-center gap-2">
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+                              <span>جاري جلب المراجعات من قاعدة البيانات...</span>
+                            </div>
+                          ) : revList.length === 0 ? (
+                            <p className="text-slate-500 text-center py-2">لا توجد مراجعات مسجلة على الخادم بعد.</p>
+                          ) : (
+                            <div className="space-y-2 max-h-56 overflow-y-auto">
+                              {revList.map((rev, idx) => (
+                                <div
+                                  key={rev.id}
+                                  className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-950/90 border border-slate-800"
+                                >
+                                  <div className="space-y-0.5 min-w-[200px]">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-mono font-bold text-[10px]">
+                                        Rev #{rev.revision_number}
+                                      </span>
+                                      {idx === 0 && (
+                                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px]">
+                                          HEAD
+                                        </span>
+                                      )}
+                                      <span className="text-slate-200 font-semibold">{rev.commit_message || 'Saved snapshot'}</span>
+                                    </div>
+                                    <div className="flex items-center gap-3 text-[10px] font-mono text-slate-400 flex-wrap">
+                                      <span className="flex items-center gap-1">
+                                        <Clock className="w-3 h-3" />
+                                        {rev.created_at ? new Date(rev.created_at).toLocaleString('en-US') : '—'}
+                                      </span>
+                                      <span>SHA-256: {rev.sha256.slice(0, 12)}</span>
+                                      <span>{formatBytes(rev.size_bytes)}</span>
+                                      <span>{rev.author_email}</span>
+                                    </div>
+                                  </div>
+
+                                  {idx > 0 && onRestoreRevision && accessRole !== 'viewer' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRestoreRevClick(proj.id, rev.id)}
+                                      disabled={restoringRevisionId === rev.id}
+                                      className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] flex items-center gap-1 transition-colors disabled:opacity-50"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>{restoringRevisionId === rev.id ? 'جاري الاستعادة...' : 'استعادة'}</span>
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Expandable Invite Collaborator & Shared Roles Panel */}
+                      {isCollabOpen && (
+                        <div className="rounded-xl border border-teal-500/35 bg-slate-900/95 p-3.5 space-y-3 text-xs">
+                          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                            <span className="font-bold text-teal-300 flex items-center gap-1.5">
+                              <Users className="w-3.5 h-3.5" />
+                              <span>مشاركة المشروع وإدارة المتعاونين (Invite Collaborator · Viewer / Editor)</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExpandedCollabId(null);
+                                setCollabFeedback(null);
+                              }}
+                              className="text-slate-400 hover:text-white text-[11px]"
+                            >
+                              إخفاء
+                            </button>
+                          </div>
+
+                          {loadingCollabId === proj.id ? (
+                            <div className="py-3 text-center text-slate-400 flex items-center justify-center gap-2">
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin text-teal-400" />
+                              <span>جاري تحميل المتعاونين من قاعدة البيانات...</span>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 bg-slate-950/70 px-3 py-2 rounded-lg border border-slate-800">
+                                <span>
+                                  مالك المشروع:{' '}
+                                  <strong className="text-slate-200 font-mono">
+                                    {collabInfo?.owner_email || proj.serverOwnerEmail || 'local@naseer.local'}
+                                  </strong>
+                                </span>
+                                <span className="font-mono text-teal-300">
+                                  صلاحيتك الحالية: {(collabInfo?.caller_role || accessRole).toUpperCase()}
+                                </span>
+                              </div>
+
+                              {(collabInfo?.can_manage ?? accessRole === 'owner') && onInviteCollaborator && (
+                                <form
+                                  onSubmit={(e) => handleInviteSubmit(e, proj.id)}
+                                  className="flex flex-wrap items-center gap-2"
+                                >
+                                  <input
+                                    type="email"
+                                    value={inviteEmail}
+                                    onChange={(e) => setInviteEmail(e.target.value)}
+                                    placeholder="engineer@company.com (مستخدم داخل نفس مساحة العمل)"
+                                    className="flex-1 min-w-[210px] px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder-slate-500 text-xs font-mono focus:outline-none focus:border-teal-500"
+                                    dir="ltr"
+                                    required
+                                  />
+                                  <select
+                                    value={inviteRole}
+                                    onChange={(e) => setInviteRole(e.target.value as ProjectCollaboratorRole)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 text-xs focus:outline-none focus:border-teal-500"
+                                  >
+                                    <option value="viewer">Viewer — مشاهد فقط</option>
+                                    <option value="editor">Editor — محرر ومراجعات</option>
+                                  </select>
+                                  <button
+                                    type="submit"
+                                    disabled={isSubmittingCollab}
+                                    className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-bold text-[11px] flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                                  >
+                                    <UserPlus className="w-3.5 h-3.5" />
+                                    <span>{isSubmittingCollab ? 'جاري الحفظ...' : 'دعوة متعاون'}</span>
+                                  </button>
+                                </form>
+                              )}
+
+                              {collabFeedback && (
+                                <div className="px-3 py-1.5 rounded-lg bg-emerald-950/50 border border-emerald-500/35 text-emerald-200 text-[11px]">
+                                  {collabFeedback}
+                                </div>
+                              )}
+
+                              {!collabInfo || collabInfo.collaborators.length === 0 ? (
+                                <p className="text-slate-500 text-center py-2">
+                                  لا يوجد متعاونون مضافون على هذا المشروع حالياً (وصول خاص بالمالك ومسؤول مساحة العمل).
+                                </p>
+                              ) : (
+                                <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                                  {collabInfo.collaborators.map((c) => (
+                                    <div
+                                      key={c.id}
+                                      className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-slate-950/90 border border-slate-800"
+                                    >
+                                      <div className="flex items-center gap-2 min-w-[180px]">
+                                        <User className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                                        <span className="font-mono text-slate-200">{c.user_email}</span>
+                                        <span className="text-[10px] text-slate-500 font-mono">
+                                          (بدعوة من {c.invited_by})
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center gap-2">
+                                        {collabInfo.can_manage && onInviteCollaborator ? (
+                                          <select
+                                            value={c.role}
+                                            disabled={isSubmittingCollab}
+                                            onChange={(e) =>
+                                              handleChangeCollaboratorRole(
+                                                proj.id,
+                                                c.user_email,
+                                                e.target.value as ProjectCollaboratorRole,
+                                              )
+                                            }
+                                            className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-200 text-[11px]"
+                                          >
+                                            <option value="viewer">Viewer · مشاهد</option>
+                                            <option value="editor">Editor · محرر</option>
+                                          </select>
+                                        ) : (
+                                          <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">
+                                            {c.role === 'editor' ? 'Editor · محرر' : 'Viewer · مشاهد'}
+                                          </span>
+                                        )}
+                                        {collabInfo.can_manage && onRemoveCollaborator && (
+                                          <button
+                                            type="button"
+                                            disabled={removingCollabEmail === c.user_email}
+                                            onClick={() => handleRemoveCollaboratorClick(proj.id, c.user_email)}
+                                            className="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[11px] font-semibold disabled:opacity-50"
+                                          >
+                                            {removingCollabEmail === c.user_email ? '...' : 'إزالة'}
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      )}
+
                       <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {isServerPersisted && onLoadCollaborators && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCollaborators(proj.id)}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-colors border ${
+                                isCollabOpen
+                                  ? 'bg-teal-600/25 text-teal-200 border-teal-500/50'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-teal-300 border-slate-700'
+                              }`}
+                              title="دعوة متعاون وإدارة صلاحيات المشاهد والمحرر على المشروع"
+                            >
+                              <UserPlus className="w-3 h-3" />
+                              <span>
+                                {accessRole === 'owner' ? 'دعوة متعاون' : 'المتعاونون'}
+                                {collabCount > 0 ? ` (${collabCount})` : ''}
+                              </span>
+                            </button>
+                          )}
+
+                          {isServerPersisted && onLoadRevisions && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleLineage(proj.id)}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-colors border ${
+                                isLineageOpen
+                                  ? 'bg-indigo-600/25 text-indigo-200 border-indigo-500/50'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-indigo-300 border-slate-700'
+                              }`}
+                              title="عرض سجل المراجعات واستعادة إصدار سابق"
+                            >
+                              <History className="w-3 h-3" />
+                              <span>سجل المراجعات ({revNumber})</span>
+                            </button>
+                          )}
+
+                          {isServerPersisted && onExportBundle && (
+                            <button
+                              type="button"
+                              onClick={() => handleExportBundleClick(proj.id, proj.titleEn || proj.title)}
+                              disabled={exportingProjectId === proj.id}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-[11px] font-semibold flex items-center gap-1 transition-colors disabled:opacity-50"
+                              title="تصدير حزمة المشروع المحمولة مع manifest.json و SHA-256 (.naseer.zip)"
+                            >
+                              <Archive className="w-3 h-3 text-sky-400" />
+                              <span>{exportingProjectId === proj.id ? 'جاري التصدير...' : '.naseer.zip'}</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => exportToJournalHTML(proj)}
@@ -498,12 +1170,19 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
                             <span>Word (.doc)</span>
                           </button>
 
-                          {onDeleteProject && (
+                          {onDeleteProject && isServerPersisted && accessRole === 'owner' && (
                             <button
                               type="button"
-                              onClick={() => onDeleteProject(proj.id)}
+                              onClick={async () => {
+                                setActionError(null);
+                                try {
+                                  await onDeleteProject(proj.id);
+                                } catch (err) {
+                                  setActionError(err instanceof Error ? err.message : 'فشل حذف المشروع.');
+                                }
+                              }}
                               className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[11px] flex items-center gap-1 transition-colors"
-                              title="حذف هذا المشروع نهائياً"
+                              title="حذف هذا المشروع ومراجعاته نهائياً واسترداد حصة التخزين"
                             >
                               <Trash2 className="w-3 h-3" />
                               <span>حذف</span>
@@ -634,8 +1313,12 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
         {/* Modal Footer */}
         <div className="px-6 py-4 bg-slate-950 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
           <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
-            <span>الحفظ المحلي آمن ومنعزل لكل مشروع بدون أي نتائج مفبركة أو بيانات افتراضية.</span>
+            <span className={`w-2 h-2 rounded-full ${serverOfflineError ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+            <span>
+              {serverOfflineError
+                ? 'الخادم غير متاح حالياً — الحفظ معطّل مؤقتاً التزاماً بسياسة Zero-Mock.'
+                : 'الحفظ السحابي معزول حسب مساحة العمل (workspace_id) مع توقيع SHA-256 لكل مراجعة.'}
+            </span>
           </div>
 
           <div className="flex items-center gap-2">

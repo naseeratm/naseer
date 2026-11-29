@@ -34,6 +34,7 @@ from backend.cad_occ import (
     prepare_multibody_assembly,
 )
 from backend.file_parser import parse_engineering_file
+from backend.project_store import ProjectStoreError, ProjectStoreService
 from backend.volumetric_post import (
     HAS_PYVISTA,
     VolumetricBackendUnavailableError,
@@ -72,6 +73,7 @@ from vv_regression_suite import (
 job_repository = JobRepository()
 security_service = EnterpriseSecurityService(job_repository.engine)
 object_storage = ObjectStorageService()
+project_store = ProjectStoreService(job_repository.engine, object_storage=object_storage)
 
 app = FastAPI(title="NASEER Universal CAE Engine API")
 
@@ -480,6 +482,30 @@ async def object_storage_error_handler(request: Request, exc: ObjectStorageError
     )
 
 
+@app.exception_handler(ProjectStoreError)
+async def project_store_error_handler(request: Request, exc: ProjectStoreError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"success": False, "code": exc.code, "error": exc.detail},
+    )
+
+
+def _actor_workspace(actor: Dict[str, Any]) -> str:
+    return str(actor.get("workspace_id") or "ws-default").strip() or "ws-default"
+
+
+def _repo_get_job(task_id: str, workspace_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    try:
+        return job_repository.get(task_id, workspace_id=workspace_id)
+    except TypeError:
+        job = job_repository.get(task_id)
+        if job and workspace_id is not None:
+            job_ws = str(job.get("workspace_id") or (job.get("payload") or {}).get("workspace_id") or "ws-default")
+            if job_ws != workspace_id:
+                return None
+        return job
+
+
 # ---------------------------------------------------------
 # 3. API Routes (Unified Port 8000 Authority)
 # ---------------------------------------------------------
@@ -704,8 +730,9 @@ async def run_simulation(request: SimulationRequest, http_request: Request):
 
     if payload["execution_mode"] == "celery":
         task_id = str(uuid.uuid4())
+        ws_id = _actor_workspace(actor)
         try:
-            job_repository.create(task_id, {**payload, "physics_type": physics_type})
+            job_repository.create(task_id, {**payload, "physics_type": physics_type, "workspace_id": ws_id})
             celery_app.send_task(
                 "universal_dispatcher.run_simulation",
                 args=[payload],
@@ -715,7 +742,7 @@ async def run_simulation(request: SimulationRequest, http_request: Request):
             security_service.record_audit(
                 actor_email=actor["email"],
                 actor_role=actor["role"],
-                workspace_id=actor.get("workspace_id", "ws-default"),
+                workspace_id=ws_id,
                 action="simulation.submit",
                 resource=f"job:{task_id}",
                 status="allowed",
@@ -737,7 +764,7 @@ async def run_simulation(request: SimulationRequest, http_request: Request):
         security_service.record_audit(
             actor_email=actor["email"],
             actor_role=actor["role"],
-            workspace_id=actor.get("workspace_id", "ws-default"),
+            workspace_id=_actor_workspace(actor),
             action="simulation.run_direct",
             resource=f"physics:{physics_type}",
             status="allowed" if result.get("status") != "error" else "failed",
@@ -755,9 +782,9 @@ async def run_simulation(request: SimulationRequest, http_request: Request):
 _compute_wall_clock_sec = compute_wall_clock_sec
 
 
-def _build_live_job_snapshot(task_id: str) -> Optional[Dict[str, Any]]:
+def _build_live_job_snapshot(task_id: str, workspace_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Build a unified job snapshot merging persistent JobRepository state and live Celery task meta."""
-    job = job_repository.get(task_id)
+    job = _repo_get_job(task_id, workspace_id=workspace_id)
     if not job:
         return None
     status_upper = str(job.get("status", "")).upper()
@@ -1022,14 +1049,19 @@ async def list_jobs(
     project_id: Optional[str] = None,
     limit: int = 50,
 ):
-    """List current and historical CAE jobs with live status, progress, and concise real metrics."""
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    """List current and historical CAE jobs scoped strictly to the caller's workspace."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
     safe_limit = max(1, min(int(limit), 200))
     clean_project_id = (project_id or "").strip() or None
     try:
-        rows = job_repository.list(project_id=clean_project_id)
+        rows = job_repository.list(project_id=clean_project_id, workspace_id=ws_id)
     except TypeError:
         rows = job_repository.list()
+        rows = [
+            r for r in rows
+            if str(r.get("workspace_id") or (r.get("payload") or {}).get("workspace_id") or "ws-default") == ws_id
+        ]
         if clean_project_id:
             rows = [
                 r for r in rows
@@ -1040,14 +1072,16 @@ async def list_jobs(
         "success": True,
         "count": len(summarized),
         "project_id": clean_project_id,
+        "workspace_id": ws_id,
         "jobs": summarized,
     }
 
 
 @app.get("/api/jobs/{task_id}")
 async def get_job_status(task_id: str, http_request: Request):
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
-    job = _build_live_job_snapshot(task_id)
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    job = _build_live_job_snapshot(task_id, workspace_id=ws_id)
     if not job:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1062,9 +1096,10 @@ async def stream_job_status(task_id: str, http_request: Request, token: Optional
     auth_header = http_request.headers.get("authorization")
     if not auth_header and token and token.strip():
         auth_header = f"Bearer {token.strip()}"
-    security_service.resolve_actor(auth_header, require_role="viewer")
+    actor = security_service.resolve_actor(auth_header, require_role="viewer")
+    ws_id = _actor_workspace(actor)
 
-    initial_snapshot = _build_live_job_snapshot(task_id)
+    initial_snapshot = _build_live_job_snapshot(task_id, workspace_id=ws_id)
     if not initial_snapshot:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1078,7 +1113,7 @@ async def stream_job_status(task_id: str, http_request: Request, token: Optional
         while True:
             if await http_request.is_disconnected():
                 break
-            snapshot = initial_snapshot if first else _build_live_job_snapshot(task_id)
+            snapshot = initial_snapshot if first else _build_live_job_snapshot(task_id, workspace_id=ws_id)
             first = False
             if not snapshot:
                 done_payload = json.dumps({"task_id": task_id, "status": "FAILED", "error": "Job no longer exists."})
@@ -1174,8 +1209,9 @@ def get_live_hpc_telemetry():
 async def cancel_job(task_id: str, http_request: Request):
     """Revoke running/queued Celery task and mark CANCELLED in SQLite repository."""
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
     client_ip = http_request.client.host if http_request.client else "local"
-    job = job_repository.get(task_id)
+    job = _repo_get_job(task_id, workspace_id=ws_id)
     if not job:
         raise HTTPException(status_code=404, detail={"success": False, "code": "JOB_NOT_FOUND", "error": f"Job {task_id} does not exist."})
     try:
@@ -1191,7 +1227,7 @@ async def cancel_job(task_id: str, http_request: Request):
     security_service.record_audit(
         actor_email=actor["email"],
         actor_role=actor["role"],
-        workspace_id=actor.get("workspace_id", "ws-default"),
+        workspace_id=ws_id,
         action="simulation.cancel",
         resource=f"job:{task_id}",
         status="allowed",
@@ -1220,16 +1256,17 @@ async def resume_job(
 ):
     """Continue an OpenFOAM job from its latest numeric checkpoint (latestTime) without mutating the parent case."""
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
     client_ip = http_request.client.host if http_request.client else "local"
 
-    parent_job = job_repository.get(task_id)
+    parent_job = _repo_get_job(task_id, workspace_id=ws_id)
     if not parent_job:
         raise HTTPException(
             status_code=404,
             detail={"success": False, "code": "JOB_NOT_FOUND", "error": f"Job {task_id} not found."},
         )
 
-    case_dir = _resolve_confined_job_case_dir(task_id)
+    case_dir = _resolve_confined_job_case_dir(task_id, workspace_id=ws_id)
     if not (case_dir / "system" / "controlDict").is_file():
         raise HTTPException(
             status_code=422,
@@ -1321,6 +1358,7 @@ async def resume_job(
 
     child_record_payload = {
         **parent_payload,
+        "workspace_id": ws_id,
         "action": "resume",
         "parent_task_id": task_id,
         "resumed_from_time": latest_time,
@@ -1343,9 +1381,9 @@ async def resume_job(
     }
 
 
-def _resolve_confined_job_case_dir(task_id: str) -> Path:
+def _resolve_confined_job_case_dir(task_id: str, workspace_id: Optional[str] = None) -> Path:
     """Resolve and strictly confine a job's solver case directory within allowed job storage roots."""
-    job = job_repository.get(task_id)
+    job = _repo_get_job(task_id, workspace_id=workspace_id)
     if not job:
         raise HTTPException(
             status_code=404,
@@ -1479,8 +1517,8 @@ def _dispatch_volumetric_operation(
 @app.get("/api/jobs/{task_id}/export-case")
 async def export_job_case_archive(task_id: str, http_request: Request):
     """Stream a ZIP archive of the real solver case directory (OpenFOAM/CalculiX/Elmer files, VTK, logs)."""
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
-    case_path = _resolve_confined_job_case_dir(task_id)
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    case_path = _resolve_confined_job_case_dir(task_id, workspace_id=_actor_workspace(actor))
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -1505,8 +1543,8 @@ async def export_job_case_archive(task_id: str, http_request: Request):
 @app.get("/api/jobs/{task_id}/post/metadata")
 async def post_volume_metadata_endpoint(task_id: str, http_request: Request):
     """Return real 3D volumetric bounds, cell/point counts, scalar/vector fields, and bad-cell coordinates."""
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
-    case_path = _resolve_confined_job_case_dir(task_id)
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    case_path = _resolve_confined_job_case_dir(task_id, workspace_id=_actor_workspace(actor))
     meta = _dispatch_volumetric_operation(
         "universal_dispatcher.post_volume_metadata",
         [str(case_path)],
@@ -1523,8 +1561,8 @@ async def post_volume_surface_binary_endpoint(
     field: Optional[str] = None,
 ):
     """Stream outer surface triangulated mesh (up to 1M triangles) in NSR1 binary container."""
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
-    case_path = _resolve_confined_job_case_dir(task_id)
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    case_path = _resolve_confined_job_case_dir(task_id, workspace_id=_actor_workspace(actor))
     blob = _dispatch_volumetric_operation(
         "universal_dispatcher.post_volume_surface_binary",
         [str(case_path), field],
@@ -1545,8 +1583,8 @@ async def post_volume_slice_binary_endpoint(
     http_request: Request,
 ):
     """Compute a real 3D volumetric cutting-plane slice and stream NSR1 binary geometry."""
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
-    case_path = _resolve_confined_job_case_dir(task_id)
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    case_path = _resolve_confined_job_case_dir(task_id, workspace_id=_actor_workspace(actor))
     blob = _dispatch_volumetric_operation(
         "universal_dispatcher.post_volume_slice_binary",
         [str(case_path), request.axis.lower(), float(request.offset_ratio), request.field],
@@ -1567,8 +1605,8 @@ async def post_volume_streamlines_binary_endpoint(
     http_request: Request,
 ):
     """Integrate true 3D RK4 streamlines from real solver vector fields and stream NSR1 binary polylines."""
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
-    case_path = _resolve_confined_job_case_dir(task_id)
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    case_path = _resolve_confined_job_case_dir(task_id, workspace_id=_actor_workspace(actor))
     blob = _dispatch_volumetric_operation(
         "universal_dispatcher.post_volume_streamlines_binary",
         [
@@ -1596,8 +1634,8 @@ async def post_volume_isosurface_binary_endpoint(
     http_request: Request,
 ):
     """Compute a real 3D scalar iso-surface contour and stream NSR1 binary mesh."""
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
-    case_path = _resolve_confined_job_case_dir(task_id)
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    case_path = _resolve_confined_job_case_dir(task_id, workspace_id=_actor_workspace(actor))
     blob = _dispatch_volumetric_operation(
         "universal_dispatcher.post_volume_isosurface_binary",
         [str(case_path), request.field, float(request.iso_value)],
@@ -1613,8 +1651,8 @@ async def post_volume_isosurface_binary_endpoint(
 
 @app.get("/api/verify-job/{task_id}")
 async def verify_job_provenance(task_id: str, http_request: Request):
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
-    job = job_repository.get(task_id)
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    job = _repo_get_job(task_id, workspace_id=_actor_workspace(actor))
     if not job:
         raise HTTPException(status_code=404, detail={"success": False, "code": "JOB_NOT_FOUND", "error": f"Job {task_id} not found."})
     res = job.get("result") or {}
@@ -1878,13 +1916,14 @@ async def cad_preview_endpoint(request: CadPreviewRequest, http_request: Request
 @app.post("/api/mesh-generate")
 async def generate_mesh_endpoint(request: MeshGenerateRequest, http_request: Request):
     """Run real Gmsh 2D/3D meshing on parametric domain or uploaded CAD STL/STEP."""
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
     payload = request.model_dump(mode="json")
     _validate_request_cad_paths(payload)
     if request.execution_mode == ExecutionMode.CELERY:
         task_id = str(uuid.uuid4())
         try:
-            job_repository.create(task_id, {"action": "mesh_generate", **payload})
+            job_repository.create(task_id, {"action": "mesh_generate", "workspace_id": ws_id, **payload})
             celery_app.send_task("universal_dispatcher.generate_mesh", args=[payload], task_id=task_id)
             return JSONResponse(status_code=202, content={"success": True, "task_id": task_id, "status": "QUEUED"})
         except Exception as exc:
@@ -1901,6 +1940,7 @@ async def generate_mesh_endpoint(request: MeshGenerateRequest, http_request: Req
 async def run_parametric_sweep(request: ParametricSweepRequest, http_request: Request):
     """Dispatch each parametric sweep sample as a genuine Celery solver job."""
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
     client_ip = http_request.client.host if http_request.client else "local"
     base = request.to_solver_payload()
     param_name = base.pop("sweep_parameter", "velocity")
@@ -1909,7 +1949,7 @@ async def run_parametric_sweep(request: ParametricSweepRequest, http_request: Re
     security_service.record_audit(
         actor_email=actor["email"],
         actor_role=actor["role"],
-        workspace_id=actor.get("workspace_id", "ws-default"),
+        workspace_id=ws_id,
         action="simulation.parametric_sweep",
         resource=f"physics:{physics_type}",
         status="allowed",
@@ -1936,7 +1976,7 @@ async def run_parametric_sweep(request: ParametricSweepRequest, http_request: Re
             run_payload[param_name] = float(val)
 
         task_id = str(uuid.uuid4())
-        job_repository.create(task_id, {**run_payload, "sweep_parameter": param_name, "sweep_value": val})
+        job_repository.create(task_id, {**run_payload, "workspace_id": ws_id, "sweep_parameter": param_name, "sweep_value": val})
         celery_app.send_task("universal_dispatcher.run_simulation", args=[run_payload], kwargs={}, task_id=task_id)
         runs.append({"value": float(val), "task_id": task_id, "status": "QUEUED"})
 
@@ -1991,6 +2031,7 @@ def mesh_independence_study(request: MeshStudyRequest, http_request: Request):
                 task_id,
                 {
                     "action": "mesh_study",
+                    "workspace_id": _actor_workspace(actor),
                     "physics_type": physics_type,
                     "key_result": key_result,
                     **payload,
@@ -2102,6 +2143,7 @@ def run_vv_benchmarks_endpoint(request: VVRunRequest, http_request: Request):
                 task_id,
                 {
                     "action": "vv_suite",
+                    "workspace_id": _actor_workspace(actor),
                     "benchmark_id": bid,
                     "selected_ids": selected,
                     "execution_mode": "celery",
@@ -2314,8 +2356,9 @@ def get_enterprise_storage_status(http_request: Request):
 @app.post("/api/enterprise/storage/archive/{task_id}")
 def archive_job_to_object_storage(task_id: str, http_request: Request):
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
     client_ip = http_request.client.host if http_request.client else "local"
-    job = job_repository.get(task_id)
+    job = _repo_get_job(task_id, workspace_id=ws_id)
     if not job:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -2358,7 +2401,7 @@ def archive_job_to_object_storage(task_id: str, http_request: Request):
     security_service.record_audit(
         actor_email=actor["email"],
         actor_role=actor["role"],
-        workspace_id=actor.get("workspace_id", "ws-default"),
+        workspace_id=ws_id,
         action="storage.archive_case",
         resource=f"job:{task_id}",
         status="allowed",
@@ -2393,6 +2436,339 @@ def download_enterprise_deploy_pack(pack_name: str):
         media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{download_name}"'},
     )
+
+
+# ---------------------------------------------------------
+# 7. Enterprise Multi-Tenant Projects, Lineage, Quotas & .naseer.zip Bundles (Directive 08)
+# ---------------------------------------------------------
+class SaveProjectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project: Dict[str, Any]
+    commit_message: str = Field(default="", max_length=512)
+    parent_revision_id: Optional[str] = Field(default=None, max_length=128)
+    linked_task_id: Optional[str] = Field(default=None, max_length=128)
+
+
+class UpdateWorkspaceQuotaRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    quota_mb: Optional[float] = Field(default=None, gt=0.0, le=10 * 1024 * 1024)
+    quota_bytes: Optional[int] = Field(default=None, ge=1024)
+
+
+class ProjectCollaboratorInviteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(..., min_length=5, max_length=255)
+    role: str = Field(default="viewer", min_length=4, max_length=16)
+
+
+@app.get("/api/projects")
+def list_workspace_projects(http_request: Request):
+    """List projects and real storage quota strictly for the authenticated caller's workspace and ACL."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    projects = project_store.list_projects(
+        ws_id,
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+    )
+    quota = project_store.get_workspace_quota_status(ws_id)
+    return {"success": True, "workspace_id": ws_id, "projects": projects, "quota": quota}
+
+
+@app.get("/api/projects/quota")
+def get_workspace_quota_endpoint(http_request: Request):
+    """Return real storage quota usage for the caller's workspace."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    return {"success": True, "quota": project_store.get_workspace_quota_status(ws_id)}
+
+
+@app.patch("/api/projects/quota")
+def update_workspace_quota_endpoint(body: UpdateWorkspaceQuotaRequest, http_request: Request):
+    """Admin-only: adjust storage quota limit for the caller's workspace."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    if body.quota_bytes is not None:
+        target_bytes = int(body.quota_bytes)
+    elif body.quota_mb is not None:
+        target_bytes = int(body.quota_mb * 1024 * 1024)
+    else:
+        raise ProjectStoreError(422, "INVALID_QUOTA", "Provide either quota_mb or quota_bytes.")
+    quota = project_store.set_workspace_quota(ws_id, target_bytes)
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="project.quota.update",
+        resource=f"workspace:{ws_id}",
+        status="allowed",
+        detail={"quota_bytes": quota["quota_bytes"]},
+        ip_address=client_ip,
+    )
+    return {"success": True, "quota": quota}
+
+
+@app.post("/api/projects")
+def save_workspace_project(body: SaveProjectRequest, http_request: Request):
+    """Create or save an immutable project revision inside the caller's workspace (Owner/Editor required for updates)."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    saved = project_store.save_project(
+        ws_id,
+        actor["email"],
+        body.project,
+        commit_message=body.commit_message,
+        parent_revision_id=body.parent_revision_id,
+        linked_task_id=body.linked_task_id,
+        actor_role=actor["role"],
+    )
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="project.save_revision",
+        resource=f"project:{saved['project']['id']}",
+        status="allowed",
+        detail={
+            "revision_id": saved["revision"]["id"],
+            "revision_number": saved["revision"]["revision_number"],
+            "sha256": saved["revision"]["sha256"],
+            "size_bytes": saved["revision"]["size_bytes"],
+        },
+        ip_address=client_ip,
+    )
+    return {"success": True, **saved}
+
+
+@app.post("/api/projects/import-bundle")
+async def import_project_bundle_endpoint(
+    http_request: Request,
+    file: UploadFile = File(...),
+):
+    """Import a portable .naseer.zip bundle with zip-slip, zip-bomb, SHA-256, and quota verification."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    raw = await file.read()
+    imported = project_store.import_project_bundle_zip(
+        ws_id,
+        actor["email"],
+        raw,
+        filename=file.filename or "bundle.naseer.zip",
+        actor_role=actor["role"],
+    )
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="project.import_bundle",
+        resource=f"project:{imported['project']['id']}",
+        status="allowed",
+        detail={
+            "filename": imported["imported_filename"],
+            "manifest_verified": imported["manifest_verified"],
+            "revision_id": imported["revision"]["id"],
+            "sha256": imported["revision"]["sha256"],
+        },
+        ip_address=client_ip,
+    )
+    return {"success": True, **imported}
+
+
+@app.get("/api/projects/{project_id}")
+def get_workspace_project(project_id: str, http_request: Request):
+    """Fetch a single project, its revision lineage, and collaborator roles within the caller's workspace."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    data = project_store.get_project(
+        ws_id,
+        project_id,
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+    )
+    return {"success": True, **data}
+
+
+@app.delete("/api/projects/{project_id}")
+def delete_workspace_project(project_id: str, http_request: Request):
+    """Delete a project and reclaim workspace storage quota (Project Owner or Workspace Admin only)."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    deleted = project_store.delete_project(
+        ws_id,
+        project_id,
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+    )
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="project.delete",
+        resource=f"project:{project_id}",
+        status="allowed",
+        detail={"reclaimed_used_bytes": deleted["quota"]["used_bytes"]},
+        ip_address=client_ip,
+    )
+    return {"success": True, **deleted}
+
+
+@app.get("/api/projects/{project_id}/revisions")
+def list_workspace_project_revisions(project_id: str, http_request: Request):
+    """Return full immutable revision lineage for a project accessible to the caller."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    revisions = project_store.list_revisions(
+        ws_id,
+        project_id,
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+    )
+    return {"success": True, "project_id": project_id, "revisions": revisions}
+
+
+@app.post("/api/projects/{project_id}/revisions/{revision_id}/restore")
+def restore_workspace_project_revision(project_id: str, revision_id: str, http_request: Request):
+    """Non-destructively restore a past revision as a new head revision (Owner or Editor only)."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    restored = project_store.restore_revision(
+        ws_id,
+        actor["email"],
+        project_id,
+        revision_id,
+        actor_role=actor["role"],
+    )
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="project.restore_revision",
+        resource=f"project:{project_id}",
+        status="allowed",
+        detail={
+            "restored_from_revision_id": revision_id,
+            "new_revision_id": restored["revision"]["id"],
+            "new_revision_number": restored["revision"]["revision_number"],
+        },
+        ip_address=client_ip,
+    )
+    return {"success": True, **restored}
+
+
+@app.get("/api/projects/{project_id}/bundle")
+def export_workspace_project_bundle(project_id: str, http_request: Request):
+    """Stream a signed portable .naseer.zip bundle for a project accessible to the caller."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    zip_bytes, bundle_filename = project_store.export_project_bundle_zip(
+        ws_id,
+        project_id,
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+    )
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{bundle_filename}"'},
+    )
+
+
+@app.get("/api/projects/{project_id}/collaborators")
+def list_workspace_project_collaborators(project_id: str, http_request: Request):
+    """List collaborators and effective access role for a project."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    listing = project_store.list_collaborators(
+        ws_id,
+        project_id,
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+    )
+    return {"success": True, **listing}
+
+
+@app.post("/api/projects/{project_id}/collaborators")
+def invite_workspace_project_collaborator(
+    project_id: str,
+    body: ProjectCollaboratorInviteRequest,
+    http_request: Request,
+):
+    """Project Owner or Workspace Admin: grant or update Viewer/Editor access for a user in the same workspace."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    target_email = (body.email or "").strip().lower()
+
+    # Verify target user exists and is active strictly within the SAME workspace (zero cross-tenant leakage)
+    if security_service.has_users():
+        workspace_user = security_service.find_user_by_email(target_email, workspace_id=ws_id)
+        if workspace_user is None or not workspace_user.get("is_active", True):
+            raise ProjectStoreError(
+                404,
+                "USER_NOT_IN_WORKSPACE",
+                f"No active workspace user found with email '{target_email}'.",
+            )
+
+    result = project_store.upsert_collaborator(
+        ws_id,
+        project_id,
+        target_email,
+        body.role,
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+    )
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="project.collaborator.upsert",
+        resource=f"project:{project_id}",
+        status="allowed",
+        detail={
+            "collaborator_email": result["collaborator"]["user_email"],
+            "assigned_role": result["collaborator"]["role"],
+        },
+        ip_address=client_ip,
+    )
+    return {"success": True, **result}
+
+
+@app.delete("/api/projects/{project_id}/collaborators/{collaborator_email}")
+def remove_workspace_project_collaborator(
+    project_id: str,
+    collaborator_email: str,
+    http_request: Request,
+):
+    """Project Owner or Workspace Admin: revoke a collaborator's access to a project."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    result = project_store.remove_collaborator(
+        ws_id,
+        project_id,
+        collaborator_email,
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+    )
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="project.collaborator.revoke",
+        resource=f"project:{project_id}",
+        status="allowed",
+        detail={"revoked_email": result["removed_email"]},
+        ip_address=client_ip,
+    )
+    return {"success": True, **result}
 
 
 if __name__ == "__main__":

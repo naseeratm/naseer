@@ -545,6 +545,60 @@ export interface ThesisProject {
   }[];
   lastModified?: string;
   isCustom?: boolean;
+  serverRevisionNumber?: number;
+  serverUpdatedAt?: string;
+  serverStorageBytes?: number;
+  serverRevisionCount?: number;
+  serverOwnerEmail?: string;
+  serverAccessRole?: ProjectAccessRole;
+  serverCollaboratorCount?: number;
+}
+
+export type ProjectAccessRole = 'owner' | 'editor' | 'viewer';
+export type ProjectCollaboratorRole = 'viewer' | 'editor';
+
+export interface ProjectCollaborator {
+  id: string;
+  project_id: string;
+  workspace_id: string;
+  user_email: string;
+  role: ProjectCollaboratorRole;
+  invited_by: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface ProjectCollaboratorsResponse {
+  project_id: string;
+  owner_email: string;
+  caller_role: ProjectAccessRole;
+  can_manage: boolean;
+  collaborators: ProjectCollaborator[];
+}
+
+export interface ProjectRevisionSummary {
+  id: string;
+  project_id: string;
+  workspace_id: string;
+  revision_number: number;
+  parent_revision_id?: string | null;
+  commit_message: string;
+  author_email: string;
+  linked_task_id?: string | null;
+  artifact_uri?: string | null;
+  size_bytes: number;
+  sha256: string;
+  created_at?: string | null;
+}
+
+export interface WorkspaceQuotaStatus {
+  workspace_id: string;
+  quota_bytes: number;
+  used_bytes: number;
+  remaining_bytes: number;
+  usage_percent: number;
+  project_count: number;
+  revision_count: number;
 }
 
 export type EngineeringProject = ThesisProject;

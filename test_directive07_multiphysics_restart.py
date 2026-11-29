@@ -394,9 +394,9 @@ class TestDirective07CheckpointRestart(unittest.TestCase):
             case_ok = self._create_mock_openfoam_case(root, with_checkpoint=True)
             case_empty = self._create_mock_openfoam_case(root / "empty", with_checkpoint=False)
 
-            repo.create("job-ok", {"simulation_type": "CFD_Incompressible", "project_id": "proj-1"})
+            repo.create("job-ok", {"simulation_type": "CFD_Incompressible", "project_id": "proj-1", "workspace_id": "ws-1"})
             repo.update("job-ok", status="COMPLETED", result={"case_directory": str(case_ok)})
-            repo.create("job-empty", {"simulation_type": "CFD_Incompressible", "project_id": "proj-1"})
+            repo.create("job-empty", {"simulation_type": "CFD_Incompressible", "project_id": "proj-1", "workspace_id": "ws-1"})
             repo.update("job-empty", status="COMPLETED", result={"case_directory": str(case_empty)})
 
             fake_celery = MagicMock()

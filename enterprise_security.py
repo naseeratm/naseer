@@ -709,6 +709,50 @@ class EnterpriseSecurityService:
                 for r in rows
             ]
 
+    def find_user_by_email(self, email: str, workspace_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        normalized = (email or "").strip().lower()
+        if not normalized:
+            return None
+        if self._use_sqlalchemy:
+            with self.SessionLocal() as session:
+                stmt = select(User).where(User.email == normalized)
+                if workspace_id is not None:
+                    stmt = stmt.where(User.workspace_id == workspace_id)
+                user = session.execute(stmt).scalar_one_or_none()
+                if user is None:
+                    return None
+                return _serialize_user_dict(
+                    user_id=user.id,
+                    email=user.email,
+                    full_name=user.full_name,
+                    role=user.role,
+                    workspace_id=user.workspace_id,
+                    is_active=user.is_active,
+                    created_at=user.created_at,
+                )
+        with self._sqlite_conn() as conn:
+            if workspace_id is not None:
+                row = conn.execute(
+                    "SELECT id, email, full_name, role, workspace_id, is_active, created_at FROM cae_users WHERE email = ? AND workspace_id = ?",
+                    (normalized, workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT id, email, full_name, role, workspace_id, is_active, created_at FROM cae_users WHERE email = ?",
+                    (normalized,),
+                ).fetchone()
+            if row is None:
+                return None
+            return _serialize_user_dict(
+                user_id=row["id"],
+                email=row["email"],
+                full_name=row["full_name"],
+                role=row["role"],
+                workspace_id=row["workspace_id"],
+                is_active=bool(row["is_active"]),
+                created_at=row["created_at"],
+            )
+
     def update_user_role(
         self,
         *,

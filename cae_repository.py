@@ -1,71 +1,171 @@
 """Persistent CAE jobs repository.
 
-The SQLAlchemy backend supports SQLite locally and PostgreSQL in production.
+The SQLAlchemy 2.0 backend supports SQLite locally and PostgreSQL in production.
+When SQLAlchemy is unavailable in bare Python environments, falls back to parameterized
+stdlib sqlite3 using the identical schema and idempotent migration logic.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import (
-    Column,
-    DateTime,
-    Integer,
-    String,
-    Text,
-    create_engine,
-    select,
-)
-from sqlalchemy.orm import DeclarativeBase, Session
+try:
+    from sqlalchemy import (
+        Column,
+        DateTime,
+        Integer,
+        String,
+        Text,
+        create_engine,
+        inspect,
+        select,
+        text,
+    )
+    from sqlalchemy.orm import DeclarativeBase, Session
+
+    HAS_SQLALCHEMY = True
+except ImportError:  # pragma: no cover - bare Python environments without sqlalchemy
+    HAS_SQLALCHEMY = False
+    DeclarativeBase = object  # type: ignore[misc, assignment]
+    Session = None  # type: ignore[assignment]
 
 
-class Base(DeclarativeBase):
-    pass
+if HAS_SQLALCHEMY:
 
+    class Base(DeclarativeBase):  # type: ignore[misc]
+        pass
 
-class Job(Base):
-    __tablename__ = "cae_jobs"
+    class Job(Base):
+        __tablename__ = "cae_jobs"
 
-    id = Column(String, primary_key=True)
-    project_id = Column(String, nullable=False, index=True, default="")
-    case_id = Column(String, nullable=False, default="")
-    solver = Column(String, nullable=False, default="")
-    status = Column(String, nullable=False, default="QUEUED", index=True)
-    progress = Column(Integer, nullable=False, default=0)
-    payload_json = Column(Text, nullable=False, default="{}")
-    result_json = Column(Text, nullable=True)
-    error = Column(Text, nullable=True)
-    logs_json = Column(Text, nullable=False, default="[]")
-    artifacts_json = Column(Text, nullable=False, default="[]")
-    created_at = Column(DateTime(timezone=True), nullable=False)
-    updated_at = Column(DateTime(timezone=True), nullable=False)
-    started_at = Column(DateTime(timezone=True), nullable=True)
-    completed_at = Column(DateTime(timezone=True), nullable=True)
+        id = Column(String, primary_key=True)
+        workspace_id = Column(String, nullable=False, index=True, default="ws-default")
+        project_id = Column(String, nullable=False, index=True, default="")
+        case_id = Column(String, nullable=False, default="")
+        solver = Column(String, nullable=False, default="")
+        status = Column(String, nullable=False, default="QUEUED", index=True)
+        progress = Column(Integer, nullable=False, default=0)
+        payload_json = Column(Text, nullable=False, default="{}")
+        result_json = Column(Text, nullable=True)
+        error = Column(Text, nullable=True)
+        logs_json = Column(Text, nullable=False, default="[]")
+        artifacts_json = Column(Text, nullable=False, default="[]")
+        created_at = Column(DateTime(timezone=True), nullable=False)
+        updated_at = Column(DateTime(timezone=True), nullable=False)
+        started_at = Column(DateTime(timezone=True), nullable=True)
+        completed_at = Column(DateTime(timezone=True), nullable=True)
+else:
+
+    class Base:  # type: ignore[no-redef]
+        pass
+
+    Job = None  # type: ignore[assignment]
 
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _sqlite_path_from_url(resolved_url: str) -> Path:
+    if resolved_url.startswith("sqlite:///"):
+        return Path(resolved_url[len("sqlite:///") :]).resolve()
+    return Path(resolved_url).resolve()
+
+
 class JobRepository:
-    def __init__(self) -> None:
-        database_url = os.getenv("CAE_DATABASE_URL", "").strip()
-        if not database_url:
+    def __init__(self, database_url: str | None = None) -> None:
+        resolved_url = (database_url or os.getenv("CAE_DATABASE_URL", "")).strip()
+        if not resolved_url:
             database_file = Path(os.getenv("CAE_SQLITE_PATH", "data/cae.db")).resolve()
             database_file.parent.mkdir(parents=True, exist_ok=True)
-            database_url = f"sqlite:///{database_file.as_posix()}"
-        if database_url.startswith("postgres://"):
-            database_url = database_url.replace("postgres://", "postgresql://", 1)
+            resolved_url = f"sqlite:///{database_file.as_posix()}"
+        if resolved_url.startswith("postgres://"):
+            resolved_url = resolved_url.replace("postgres://", "postgresql://", 1)
 
-        kwargs: dict[str, Any] = {"future": True}
-        if database_url.startswith("sqlite"):
-            kwargs["connect_args"] = {"check_same_thread": False}
-        self.engine = create_engine(database_url, **kwargs)
-        Base.metadata.create_all(self.engine)
+        self._use_sqlalchemy = HAS_SQLALCHEMY
+        self.engine: Any = None
+        self._sqlite_path: Path | None = None
+
+        if self._use_sqlalchemy:
+            kwargs: dict[str, Any] = {"future": True}
+            if resolved_url.startswith("sqlite"):
+                kwargs["connect_args"] = {"check_same_thread": False}
+            self.engine = create_engine(resolved_url, **kwargs)
+            Base.metadata.create_all(self.engine)
+            self._ensure_schema_columns()
+        else:
+            self._sqlite_path = _sqlite_path_from_url(resolved_url)
+            self._sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+            # Expose sqlite path as engine handle so sibling services share the exact same SQLite DB file
+            self.engine = str(self._sqlite_path)
+            self._init_sqlite_schema()
+            self._ensure_schema_columns()
+
+    def _sqlite_conn(self) -> sqlite3.Connection:
+        assert self._sqlite_path is not None
+        conn = sqlite3.connect(str(self._sqlite_path))
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_sqlite_schema(self) -> None:
+        with self._sqlite_conn() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cae_jobs (
+                    id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'ws-default',
+                    project_id TEXT NOT NULL DEFAULT '',
+                    case_id TEXT NOT NULL DEFAULT '',
+                    solver TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'QUEUED',
+                    progress INTEGER NOT NULL DEFAULT 0,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    result_json TEXT,
+                    error TEXT,
+                    logs_json TEXT NOT NULL DEFAULT '[]',
+                    artifacts_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    started_at TEXT,
+                    completed_at TEXT
+                )
+                """
+            )
+            conn.commit()
+
+    def _ensure_schema_columns(self) -> None:
+        """Idempotently add missing multi-tenant columns to pre-existing cae_jobs tables without dropping data."""
+        if self._use_sqlalchemy:
+            inspector = inspect(self.engine)
+            if not inspector.has_table("cae_jobs"):
+                return
+            existing_cols = {col["name"] for col in inspector.get_columns("cae_jobs")}
+            if "workspace_id" not in existing_cols:
+                with self.engine.begin() as conn:
+                    conn.execute(
+                        text("ALTER TABLE cae_jobs ADD COLUMN workspace_id VARCHAR(64) NOT NULL DEFAULT 'ws-default'")
+                    )
+                    try:
+                        conn.execute(
+                            text("CREATE INDEX IF NOT EXISTS ix_cae_jobs_workspace_id ON cae_jobs (workspace_id)")
+                        )
+                    except Exception:
+                        pass
+            return
+
+        with self._sqlite_conn() as conn:
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(cae_jobs)").fetchall()}
+            if not cols:
+                return
+            if "workspace_id" not in cols:
+                conn.execute("ALTER TABLE cae_jobs ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'ws-default'")
+            conn.execute("CREATE INDEX IF NOT EXISTS ix_cae_jobs_workspace_id ON cae_jobs (workspace_id)")
+            conn.commit()
 
     @staticmethod
     def _loads(value: str | None, default: Any) -> Any:
@@ -78,22 +178,61 @@ class JobRepository:
 
     def create(self, task_id: str, data: dict[str, Any]) -> dict[str, Any]:
         now = utcnow()
-        with Session(self.engine) as session:
-            job = Job(
-                id=task_id,
-                project_id=str(data.get("project_id", "")),
-                case_id=str(data.get("case_id", "")),
-                solver=str(data.get("solver", "")),
-                status="QUEUED",
-                progress=0,
-                payload_json=json.dumps(data, ensure_ascii=False, default=str),
-                logs_json=json.dumps([f"[{now.isoformat()}] Job queued"], ensure_ascii=False),
-                created_at=now,
-                updated_at=now,
+        workspace_id = str(data.get("workspace_id") or "ws-default").strip() or "ws-default"
+        if self._use_sqlalchemy:
+            with Session(self.engine) as session:
+                job = Job(
+                    id=task_id,
+                    workspace_id=workspace_id,
+                    project_id=str(data.get("project_id", "")),
+                    case_id=str(data.get("case_id", "")),
+                    solver=str(data.get("solver", "")),
+                    status=str(data.get("status") or "QUEUED").upper(),
+                    progress=int(data.get("progress") or 0),
+                    payload_json=json.dumps(data, ensure_ascii=False, default=str),
+                    result_json=(
+                        json.dumps(data["result"], ensure_ascii=False, default=str)
+                        if data.get("result") is not None
+                        else None
+                    ),
+                    logs_json=json.dumps([f"[{now.isoformat()}] Job queued"], ensure_ascii=False),
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.merge(job)
+                session.commit()
+            return self.get(task_id, workspace_id=workspace_id) or {}
+
+        with self._sqlite_conn() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO cae_jobs (
+                    id, workspace_id, project_id, case_id, solver, status, progress,
+                    payload_json, result_json, error, logs_json, artifacts_json,
+                    created_at, updated_at, started_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, '[]', ?, ?, NULL, NULL)
+                """,
+                (
+                    task_id,
+                    workspace_id,
+                    str(data.get("project_id", "")),
+                    str(data.get("case_id", "")),
+                    str(data.get("solver", "")),
+                    str(data.get("status") or "QUEUED").upper(),
+                    int(data.get("progress") or 0),
+                    json.dumps(data, ensure_ascii=False, default=str),
+                    (
+                        json.dumps(data["result"], ensure_ascii=False, default=str)
+                        if data.get("result") is not None
+                        else None
+                    ),
+                    json.dumps([f"[{now.isoformat()}] Job queued"], ensure_ascii=False),
+                    now.isoformat(),
+                    now.isoformat(),
+                ),
             )
-            session.merge(job)
-            session.commit()
-        return self.get(task_id) or {}
+            conn.commit()
+        return self.get(task_id, workspace_id=workspace_id) or {}
 
     def update(
         self,
@@ -106,45 +245,128 @@ class JobRepository:
         result: Any = None,
         error: str | None = None,
     ) -> dict[str, Any] | None:
-        with Session(self.engine) as session:
-            job = session.get(Job, task_id)
-            if job is None:
+        if self._use_sqlalchemy:
+            with Session(self.engine) as session:
+                job = session.get(Job, task_id)
+                if job is None:
+                    return None
+                now = utcnow()
+                job.status = status.upper()
+                job.updated_at = now
+                if progress is not None:
+                    job.progress = max(0, min(100, progress))
+                if logs is not None:
+                    job.logs_json = json.dumps(logs, ensure_ascii=False, default=str)
+                if artifacts is not None:
+                    job.artifacts_json = json.dumps(artifacts, ensure_ascii=False, default=str)
+                if result is not None:
+                    job.result_json = json.dumps(result, ensure_ascii=False, default=str)
+                if error is not None:
+                    job.error = error
+                if status.upper() == "RUNNING" and job.started_at is None:
+                    job.started_at = now
+                if status.upper() in {"COMPLETED", "FAILED", "CANCELLED"} and job.completed_at is None:
+                    job.completed_at = now
+                session.commit()
+            return self.get(task_id)
+
+        with self._sqlite_conn() as conn:
+            row = conn.execute("SELECT * FROM cae_jobs WHERE id = ?", (task_id,)).fetchone()
+            if row is None:
                 return None
-            now = utcnow()
-            job.status = status.upper()
-            job.updated_at = now
-            if progress is not None:
-                job.progress = max(0, min(100, progress))
-            if logs is not None:
-                job.logs_json = json.dumps(logs, ensure_ascii=False, default=str)
-            if artifacts is not None:
-                job.artifacts_json = json.dumps(artifacts, ensure_ascii=False, default=str)
-            if result is not None:
-                job.result_json = json.dumps(result, ensure_ascii=False, default=str)
-            if error is not None:
-                job.error = error
-            if status.upper() == "RUNNING" and job.started_at is None:
-                job.started_at = now
-            if status.upper() in {"COMPLETED", "FAILED", "CANCELLED"} and job.completed_at is None:
-                job.completed_at = now
-            session.commit()
+            now_iso = utcnow().isoformat()
+            new_status = status.upper()
+            new_progress = max(0, min(100, progress)) if progress is not None else int(row["progress"])
+            new_logs = json.dumps(logs, ensure_ascii=False, default=str) if logs is not None else row["logs_json"]
+            new_artifacts = (
+                json.dumps(artifacts, ensure_ascii=False, default=str) if artifacts is not None else row["artifacts_json"]
+            )
+            new_result = (
+                json.dumps(result, ensure_ascii=False, default=str) if result is not None else row["result_json"]
+            )
+            new_error = error if error is not None else row["error"]
+            started_at = row["started_at"] or (now_iso if new_status == "RUNNING" else None)
+            completed_at = row["completed_at"] or (
+                now_iso if new_status in {"COMPLETED", "FAILED", "CANCELLED"} else None
+            )
+            conn.execute(
+                """
+                UPDATE cae_jobs
+                SET status = ?, progress = ?, logs_json = ?, artifacts_json = ?,
+                    result_json = ?, error = ?, updated_at = ?, started_at = ?, completed_at = ?
+                WHERE id = ?
+                """,
+                (
+                    new_status,
+                    new_progress,
+                    new_logs,
+                    new_artifacts,
+                    new_result,
+                    new_error,
+                    now_iso,
+                    started_at,
+                    completed_at,
+                    task_id,
+                ),
+            )
+            conn.commit()
         return self.get(task_id)
 
-    def get(self, task_id: str) -> dict[str, Any] | None:
-        with Session(self.engine) as session:
-            job = session.get(Job, task_id)
-            return self._serialize(job) if job else None
+    def get(self, task_id: str, workspace_id: str | None = None) -> dict[str, Any] | None:
+        if self._use_sqlalchemy:
+            with Session(self.engine) as session:
+                job = session.get(Job, task_id)
+                if job is None:
+                    return None
+                if workspace_id is not None:
+                    job_ws = (job.workspace_id or "ws-default").strip() or "ws-default"
+                    if job_ws != workspace_id:
+                        return None
+                return self._serialize(job)
 
-    def list(self, project_id: str | None = None) -> list[dict[str, Any]]:
-        with Session(self.engine) as session:
-            statement = select(Job).order_by(Job.created_at.desc())
-            if project_id:
-                statement = statement.where(Job.project_id == project_id)
-            return [self._serialize(job) for job in session.scalars(statement)]
+        with self._sqlite_conn() as conn:
+            row = conn.execute("SELECT * FROM cae_jobs WHERE id = ?", (task_id,)).fetchone()
+            if row is None:
+                return None
+            job_ws = str(row["workspace_id"] or "ws-default").strip() or "ws-default"
+            if workspace_id is not None and job_ws != workspace_id:
+                return None
+            return self._serialize_row(row)
 
-    def _serialize(self, job: Job) -> dict[str, Any]:
+    def list(
+        self,
+        project_id: str | None = None,
+        workspace_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if self._use_sqlalchemy:
+            with Session(self.engine) as session:
+                statement = select(Job).order_by(Job.created_at.desc())
+                if workspace_id is not None:
+                    statement = statement.where(Job.workspace_id == workspace_id)
+                if project_id:
+                    statement = statement.where(Job.project_id == project_id)
+                return [self._serialize(job) for job in session.scalars(statement)]
+
+        clauses: list[str] = []
+        params: list[Any] = []
+        if workspace_id is not None:
+            clauses.append("workspace_id = ?")
+            params.append(workspace_id)
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._sqlite_conn() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM cae_jobs {where_sql} ORDER BY created_at DESC",
+                params,
+            ).fetchall()
+            return [self._serialize_row(r) for r in rows]
+
+    def _serialize(self, job: Any) -> dict[str, Any]:
         return {
             "task_id": job.id,
+            "workspace_id": job.workspace_id or "ws-default",
             "project_id": job.project_id,
             "case_id": job.case_id,
             "solver": job.solver,
@@ -159,4 +381,24 @@ class JobRepository:
             "updated_at": job.updated_at.isoformat() if job.updated_at else None,
             "started_at": job.started_at.isoformat() if job.started_at else None,
             "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+        }
+
+    def _serialize_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "task_id": row["id"],
+            "workspace_id": row["workspace_id"] or "ws-default",
+            "project_id": row["project_id"],
+            "case_id": row["case_id"],
+            "solver": row["solver"],
+            "status": row["status"],
+            "progress": row["progress"],
+            "payload": self._loads(row["payload_json"], {}),
+            "result": self._loads(row["result_json"], None),
+            "error": row["error"],
+            "logs": self._loads(row["logs_json"], []),
+            "artifacts": self._loads(row["artifacts_json"], []),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "started_at": row["started_at"],
+            "completed_at": row["completed_at"],
         }

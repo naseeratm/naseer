@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { HeatmapCanvas } from './HeatmapCanvas';
 import {
   Layers,
@@ -36,6 +36,10 @@ import {
   VtkFieldPayload,
   CadAssemblyInspection,
   CadBodyRole,
+  ProjectCollaboratorRole,
+  ProjectCollaboratorsResponse,
+  ProjectRevisionSummary,
+  WorkspaceQuotaStatus,
   isCurrentMeshStudy,
 } from './types/thesis';
 import { StudioHeader, HeaderMenuGroup } from './components/StudioHeader';
@@ -59,6 +63,18 @@ import {
 import { exportToWordDocument, exportToCSV, exportToLatex, exportToJournalHTML, hasRealSimulationRun } from './utils/exporter';
 import { setEnterpriseAuthToken as syncEnterpriseAuthToken, withEnterpriseAuthHeaders } from './utils/enterpriseAuth';
 import { readJsonSafe, streamJobUntilDone } from './utils/jobStream';
+import {
+  deleteServerProject,
+  downloadProjectBundle,
+  fetchProjectCollaborators,
+  fetchProjectRevisions,
+  fetchServerProjects,
+  importProjectBundle,
+  inviteProjectCollaborator,
+  removeProjectCollaborator,
+  restoreProjectRevision,
+  saveServerProject,
+} from './utils/projectApi';
 import { CleanWorkspaceHome } from './components/CleanWorkspaceHome';
 import { OverviewTab } from './components/OverviewTab';
 import { MeshStudyTab } from './components/MeshStudyTab';
@@ -1024,23 +1040,46 @@ export default function App() {
     }
   });
 
-  const [customProjects, setCustomProjects] = useState<ThesisProject[]>(() => {
+  const [customProjects, setCustomProjects] = useState<ThesisProject[]>([]);
+  const [workspaceQuota, setWorkspaceQuota] = useState<WorkspaceQuotaStatus | null>(null);
+  const [projectsServerError, setProjectsServerError] = useState<string | null>(null);
+  const [isLoadingServerProjects, setIsLoadingServerProjects] = useState<boolean>(false);
+  const [isMigratingLegacy, setIsMigratingLegacy] = useState<boolean>(false);
+  const [legacyLocalProjects, setLegacyLocalProjects] = useState<ThesisProject[]>(() => {
     try {
       const saved = localStorage.getItem('workbench_custom_projects');
       if (!saved) return [];
       const parsed = JSON.parse(saved);
-      if (!Array.isArray(parsed)) return [];
-      return parsed;
+      return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item === 'object' && item.title) : [];
     } catch {
       return [];
     }
   });
 
+  const refreshServerProjects = useCallback(async () => {
+    setIsLoadingServerProjects(true);
+    try {
+      const data = await fetchServerProjects();
+      setCustomProjects(data.projects);
+      setWorkspaceQuota(data.quota);
+      setProjectsServerError(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر تحميل المشاريع من الخادم (:8000)';
+      setProjectsServerError(msg);
+    } finally {
+      setIsLoadingServerProjects(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshServerProjects();
+  }, [enterpriseAuthToken, refreshServerProjects]);
+
   const defaultBenchmarkProjects = defaultPresets.map((p) => ({ ...p, isCustom: false }));
   const customProjectIds = new Set(customProjects.map((p) => p.id));
   const allAvailableProjects: ThesisProject[] = [
-    ...defaultBenchmarkProjects.filter((p) => !customProjectIds.has(p.id)),
     ...customProjects,
+    ...defaultBenchmarkProjects.filter((p) => !customProjectIds.has(p.id)),
   ];
 
   useEffect(() => {
@@ -1061,47 +1100,53 @@ export default function App() {
     setActiveTab('overview');
   };
 
-  const handleCreateNewProject = (createdProject: ThesisProject) => {
+  const handleCreateNewProject = async (createdProject: ThesisProject) => {
     setCurrentProject(createdProject);
-    const updated = [createdProject, ...customProjects.filter((p) => p.id !== createdProject.id)];
-    setCustomProjects(updated);
-    try {
-      localStorage.setItem('workbench_custom_projects', JSON.stringify(updated));
-    } catch (e) {
-      console.error('Error saving new project:', e);
-    }
     setActiveTab('overview');
-    setSaveToast(`تم تدشين المشروع الهندسي (${createdProject.title}) بنجاح!`);
-    setTimeout(() => setSaveToast(null), 3500);
+    try {
+      const saved = await saveServerProject(createdProject, {
+        commitMessage: 'Initial project creation',
+      });
+      setCurrentProject(saved.project);
+      setCustomProjects((prev) => [saved.project, ...prev.filter((p) => p.id !== saved.project.id)]);
+      setWorkspaceQuota(saved.quota);
+      setProjectsServerError(null);
+      setSaveToast(`تم إنشاء وحفظ المشروع (${saved.project.title}) في قاعدة البيانات (Rev #${saved.revision.revision_number})`);
+      setTimeout(() => setSaveToast(null), 4000);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر حفظ المشروع على الخادم';
+      setProjectsServerError(msg);
+      setSaveToast(`تحذير: تم فتح المشروع مؤقتاً لكن فشل الحفظ على الخادم — ${msg}`);
+      setTimeout(() => setSaveToast(null), 5000);
+    }
   };
 
   const handleFactoryReset = () => {
     try {
-      localStorage.clear();
+      localStorage.removeItem('workbench_custom_projects');
       sessionStorage.clear();
     } catch (e) {
       console.error('Error clearing storage:', e);
     }
-    setCustomProjects([]);
+    setLegacyLocalProjects([]);
     setCurrentProject(null);
-    window.location.reload();
+    void refreshServerProjects();
   };
 
-  const handleImportProject = (importedProj: ThesisProject) => {
-    setCurrentProject(importedProj);
-    const updated = [importedProj, ...customProjects.filter((p) => p.id !== importedProj.id)];
-    setCustomProjects(updated);
-    try {
-      localStorage.setItem('workbench_custom_projects', JSON.stringify(updated));
-    } catch (e) {
-      console.error('Error saving imported project:', e);
-    }
+  const handleImportProject = async (importedProj: ThesisProject) => {
+    const saved = await saveServerProject(importedProj, {
+      commitMessage: `Imported JSON project (${importedProj.title})`,
+    });
+    setCurrentProject(saved.project);
+    setCustomProjects((prev) => [saved.project, ...prev.filter((p) => p.id !== saved.project.id)]);
+    setWorkspaceQuota(saved.quota);
+    setProjectsServerError(null);
     setActiveTab('overview');
-    setSaveToast(`تم استيراد المشروع (${importedProj.title}) بنجاح!`);
-    setTimeout(() => setSaveToast(null), 3500);
+    setSaveToast(`تم استيراد وحفظ المشروع (${saved.project.title}) على الخادم (Rev #${saved.revision.revision_number})`);
+    setTimeout(() => setSaveToast(null), 4000);
   };
 
-  const handleSaveCurrentProject = () => {
+  const handleSaveCurrentProject = async () => {
     if (!currentProject) return;
     const projectToSave: ThesisProject = {
       ...currentProject,
@@ -1115,26 +1160,112 @@ export default function App() {
       }),
     };
 
-    const existingIdx = customProjects.findIndex((p) => p.id === projectToSave.id);
-    let updated: ThesisProject[];
-    if (existingIdx >= 0) {
-      updated = [...customProjects];
-      updated[existingIdx] = projectToSave;
-    } else {
-      updated = [projectToSave, ...customProjects];
-    }
-
-    setCustomProjects(updated);
     try {
-      localStorage.setItem('workbench_custom_projects', JSON.stringify(updated));
-    } catch (e) {
-      console.error('Error saving custom project:', e);
+      const saved = await saveServerProject(projectToSave, {
+        commitMessage: `Saved snapshot (${projectToSave.field})`,
+        linkedTaskId: activeSolverTaskId,
+      });
+      setCurrentProject(saved.project);
+      setCustomProjects((prev) => [saved.project, ...prev.filter((p) => p.id !== saved.project.id)]);
+      setWorkspaceQuota(saved.quota);
+      setProjectsServerError(null);
+      setSaveToast(`تم حفظ المشروع بنجاح في قاعدة البيانات — المراجعة Rev #${saved.revision.revision_number}`);
+      setTimeout(() => setSaveToast(null), 3500);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر حفظ المشروع على الخادم';
+      setProjectsServerError(msg);
+      setSaveToast(`فشل الحفظ على الخادم: ${msg}`);
+      setTimeout(() => setSaveToast(null), 5000);
     }
+  };
 
-    setSaveToast('تم حفظ هذا المشروع بنجاح في مكتبة مشاريعك السابقة');
-    setTimeout(() => {
-      setSaveToast(null);
-    }, 3500);
+  const handleMigrateLegacyProjects = async () => {
+    if (legacyLocalProjects.length === 0) return;
+    setIsMigratingLegacy(true);
+    try {
+      let latestQuota: WorkspaceQuotaStatus | null = workspaceQuota;
+      const migrated: ThesisProject[] = [];
+      for (const proj of legacyLocalProjects) {
+        const saved = await saveServerProject(proj, {
+          commitMessage: 'Migrated from legacy browser localStorage',
+        });
+        migrated.push(saved.project);
+        latestQuota = saved.quota;
+      }
+      localStorage.removeItem('workbench_custom_projects');
+      setLegacyLocalProjects([]);
+      if (latestQuota) setWorkspaceQuota(latestQuota);
+      await refreshServerProjects();
+      setSaveToast(`تم ترحيل ${migrated.length} مشروع من المتصفح إلى قاعدة بيانات الخادم بنجاح!`);
+      setTimeout(() => setSaveToast(null), 4500);
+    } finally {
+      setIsMigratingLegacy(false);
+    }
+  };
+
+  const handleImportBundle = async (file: File) => {
+    const imported = await importProjectBundle(file);
+    setCurrentProject(imported.project);
+    setCustomProjects((prev) => [imported.project, ...prev.filter((p) => p.id !== imported.project.id)]);
+    setWorkspaceQuota(imported.quota);
+    setProjectsServerError(null);
+    setActiveTab('overview');
+    setSaveToast(
+      `تم استيراد حزمة ${imported.imported_filename} بنجاح${imported.manifest_verified ? ' (تم التحقق من بصمة SHA-256)' : ''}`,
+    );
+    setTimeout(() => setSaveToast(null), 4500);
+  };
+
+  const handleExportBundle = async (projectId: string, title: string) => {
+    const filename = await downloadProjectBundle(projectId, title);
+    setSaveToast(`تم تصدير حزمة المشروع المحمولة (${filename}) بنجاح`);
+    setTimeout(() => setSaveToast(null), 3500);
+  };
+
+  const handleLoadProjectRevisions = async (projectId: string): Promise<ProjectRevisionSummary[]> => {
+    return fetchProjectRevisions(projectId);
+  };
+
+  const handleRestoreRevision = async (projectId: string, revisionId: string) => {
+    const restored = await restoreProjectRevision(projectId, revisionId);
+    setCustomProjects((prev) => [restored.project, ...prev.filter((p) => p.id !== restored.project.id)]);
+    if (currentProject?.id === projectId) {
+      setCurrentProject(restored.project);
+    }
+    setWorkspaceQuota(restored.quota);
+    setSaveToast(`تمت الاستعادة غير التدميرية كإصدار جديد Rev #${restored.revision.revision_number}`);
+    setTimeout(() => setSaveToast(null), 4000);
+  };
+
+  const handleLoadProjectCollaborators = async (projectId: string): Promise<ProjectCollaboratorsResponse> => {
+    return fetchProjectCollaborators(projectId);
+  };
+
+  const handleInviteProjectCollaborator = async (
+    projectId: string,
+    email: string,
+    role: ProjectCollaboratorRole,
+  ): Promise<ProjectCollaboratorsResponse> => {
+    const res = await inviteProjectCollaborator(projectId, email, role);
+    setCustomProjects((prev) =>
+      prev.map((p) =>
+        p.id === projectId ? { ...p, serverCollaboratorCount: res.collaborators.length } : p,
+      ),
+    );
+    return res;
+  };
+
+  const handleRemoveProjectCollaborator = async (
+    projectId: string,
+    email: string,
+  ): Promise<ProjectCollaboratorsResponse> => {
+    const res = await removeProjectCollaborator(projectId, email);
+    setCustomProjects((prev) =>
+      prev.map((p) =>
+        p.id === projectId ? { ...p, serverCollaboratorCount: res.collaborators.length } : p,
+      ),
+    );
+    return res;
   };
 
   const parseNumericProperty = (raw: unknown): number | null => {
@@ -1190,19 +1321,15 @@ export default function App() {
     setTimeout(() => setSaveToast(null), 3500);
   };
 
-  const handleDeleteCustomProject = (projectId: string) => {
-    const updated = customProjects.filter((p) => p.id !== projectId);
-    setCustomProjects(updated);
+  const handleDeleteCustomProject = async (projectId: string) => {
+    const res = await deleteServerProject(projectId);
+    setCustomProjects((prev) => prev.filter((p) => p.id !== projectId));
+    setWorkspaceQuota(res.quota);
     if (currentProject?.id === projectId) {
       setCurrentProject(null);
     }
-    try {
-      localStorage.setItem('workbench_custom_projects', JSON.stringify(updated));
-    } catch (e) {
-      console.error('Error deleting project:', e);
-    }
-    setSaveToast('تم حذف المشروع المخصص بنجاح.');
-    setTimeout(() => setSaveToast(null), 3000);
+    setSaveToast('تم حذف المشروع ومراجعاته من قاعدة البيانات واسترداد حصة التخزين.');
+    setTimeout(() => setSaveToast(null), 3500);
   };
 
   const handleApplyMeshToStudy = (applied: {
@@ -2253,6 +2380,13 @@ export default function App() {
         onClose={() => setIsProjectsLibraryOpen(false)}
         projects={allAvailableProjects}
         currentProjectId={currentProject?.id}
+        quota={workspaceQuota}
+        serverOfflineError={projectsServerError}
+        isLoadingProjects={isLoadingServerProjects}
+        legacyLocalCount={legacyLocalProjects.length}
+        isMigratingLegacy={isMigratingLegacy}
+        onMigrateLegacyProjects={handleMigrateLegacyProjects}
+        onRefreshProjects={refreshServerProjects}
         onSelectProject={(proj) => {
           setCurrentProject(proj);
           setActiveTab('overview');
@@ -2271,7 +2405,6 @@ export default function App() {
             validationProfile: tpl.project.validationProfile ? { ...tpl.project.validationProfile } : undefined,
             lastModified: new Date().toISOString(),
           };
-          setCustomProjects((prev) => [freshProject, ...prev]);
           setCurrentProject(freshProject);
           setSimulationInputs({
             ...DEFAULT_SIMULATION_INPUTS,
@@ -2294,6 +2427,13 @@ export default function App() {
         onDeleteProject={handleDeleteCustomProject}
         onClearCustomProjects={handleFactoryReset}
         onImportProject={handleImportProject}
+        onImportBundle={handleImportBundle}
+        onExportBundle={handleExportBundle}
+        onLoadRevisions={handleLoadProjectRevisions}
+        onRestoreRevision={handleRestoreRevision}
+        onLoadCollaborators={handleLoadProjectCollaborators}
+        onInviteCollaborator={handleInviteProjectCollaborator}
+        onRemoveCollaborator={handleRemoveProjectCollaborator}
         onOpenVVCertification={() => setIsAuditModalOpen(true)}
       />
 
