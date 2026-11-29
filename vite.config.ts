@@ -12,24 +12,31 @@ export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss()],
     build: {
-      // Vendor bundles are intentionally lazy-loaded; keep warnings scoped to
-      // bundles that are genuinely larger than the application entry chunk.
+      // Vendor bundles and lazy-loaded studio modules are code-split via Rolldown.
       chunkSizeWarningLimit: 850,
       rolldownOptions: {
         output: {
           codeSplitting: {
             groups: [
               {
+                name: 'react-vendor',
+                test: /node_modules\/(?:react|react-dom|scheduler)\//,
+              },
+              {
                 name: 'three-engine',
                 test: /node_modules\/(?:three)\//,
               },
               {
-                name: 'charts',
-                test: /node_modules\/(?:recharts|d3-|victory)/,
+                name: 'charts-vendor',
+                test: /node_modules\/(?:recharts|d3-|victory|internmap|delaunator|robust-predicates)\//,
+              },
+              {
+                name: 'icons-vendor',
+                test: /node_modules\/(?:lucide-react)\//,
               },
               {
                 name: 'document-tools',
-                test: /node_modules\/(?:xlsx|jszip|mammoth)/,
+                test: /node_modules\/(?:xlsx|jszip|mammoth|pako|cfb|codepage|ssf|wmf|word)\//,
               },
             ],
           },

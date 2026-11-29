@@ -31,7 +31,11 @@ import {
   sampleColormap,
 } from '../utils/postProcessingMaps';
 import { EmptyState } from './EmptyState';
-import { IsoSurface3DViewer } from './IsoSurface3DViewer';
+import { ErrorBoundary, PanelLoadingFallback } from './ErrorBoundary';
+
+const IsoSurface3DViewer = React.lazy(() =>
+  import('./IsoSurface3DViewer').then((m) => ({ default: m.IsoSurface3DViewer })),
+);
 
 interface ContoursTabProps {
   project: ThesisProject;
@@ -683,13 +687,20 @@ export const ContoursTab: React.FC<ContoursTabProps> = ({ project }) => {
               )}
 
               {isoMesh && (
-                <IsoSurface3DViewer
-                  meshPayload={isoMesh}
-                  surfaceColorHex={isoSurfaceColorHex}
-                  opacity={isoOpacity}
-                  wireframe={isoWireframe}
-                  domainBounds={volMeta?.bounds ?? null}
-                />
+                <ErrorBoundary
+                  title="3D Iso-Surface WebGL Viewer / عارض السطح المتساوي ثلاثي الأبعاد"
+                  fallbackMessage="WebGL rendering encountered an error while displaying the volumetric iso-surface. Click Reset Panel to recover."
+                >
+                  <React.Suspense fallback={<PanelLoadingFallback label="Loading 3D Iso-Surface Viewer…" />}>
+                    <IsoSurface3DViewer
+                      meshPayload={isoMesh}
+                      surfaceColorHex={isoSurfaceColorHex}
+                      opacity={isoOpacity}
+                      wireframe={isoWireframe}
+                      domainBounds={volMeta?.bounds ?? null}
+                    />
+                  </React.Suspense>
+                </ErrorBoundary>
               )}
             </>
           )}
