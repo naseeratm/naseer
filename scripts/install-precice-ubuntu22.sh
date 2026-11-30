@@ -29,6 +29,12 @@ apt-get install -y --no-install-recommends \
   libeigen3-dev \
   libxml2-dev
 
+# Ensure OpenFOAM development headers & wmake are present for openfoam-adapter compilation
+if [ ! -x "/usr/lib/openfoam/openfoam2406/wmake/wmake" ]; then
+  echo "[NASEER preCICE] Installing openfoam2406-dev (wmake & headers)..."
+  apt-get install -y --no-install-recommends openfoam2406-dev
+fi
+
 TMP_DIR="$(mktemp -d /tmp/naseer-precice.XXXXXX)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
@@ -63,25 +69,38 @@ fi
 # 3. Build OpenFOAM preCICE adapter against OpenFOAM v2406
 if [ -f "${FOAM_BASHRC}" ]; then
   echo "[NASEER preCICE] Compiling precice/openfoam-adapter (${OPENFOAM_ADAPTER_REF})..."
-  set +u
+  set +eu
   # shellcheck disable=SC1090
-  source "${FOAM_BASHRC}"
-  set -u
-  if [ ! -f "${FOAM_USER_LIBBIN:-/usr/local/lib}/libpreciceAdapterFunctionObject.so" ] && [ ! -f "/usr/local/lib/libpreciceAdapterFunctionObject.so" ]; then
+  source "${FOAM_BASHRC}" || true
+  set -eu
+  export WM_NCOMPPROCS="$(nproc)"
+  export FOAM_USER_LIBBIN="${FOAM_USER_LIBBIN:-/usr/local/lib}"
+  mkdir -p "${FOAM_USER_LIBBIN}"
+  if [ ! -f "${FOAM_USER_LIBBIN}/libpreciceAdapterFunctionObject.so" ] && [ ! -f "/usr/local/lib/libpreciceAdapterFunctionObject.so" ]; then
     git clone --depth 1 --branch "${OPENFOAM_ADAPTER_REF}" "${OPENFOAM_ADAPTER_REPO}" "${TMP_DIR}/openfoam-adapter"
     (
       cd "${TMP_DIR}/openfoam-adapter"
-      ./Allwmake
+      if ! ./Allwmake; then
+        echo "[NASEER preCICE] Allwmake failed! Tail of build logs:"
+        tail -n 60 Allwmake.log wmake.log 2>/dev/null || true
+        exit 1
+      fi
     )
-    if [ -n "${FOAM_USER_LIBBIN:-}" ] && [ -f "${FOAM_USER_LIBBIN}/libpreciceAdapterFunctionObject.so" ]; then
+    if [ -f "${FOAM_USER_LIBBIN}/libpreciceAdapterFunctionObject.so" ]; then
       cp -f "${FOAM_USER_LIBBIN}/libpreciceAdapterFunctionObject.so" /usr/local/lib/libpreciceAdapterFunctionObject.so
       ldconfig
+    elif [ -f "/usr/local/lib/libpreciceAdapterFunctionObject.so" ]; then
+      ldconfig
+    else
+      echo "[NASEER preCICE] ERROR: libpreciceAdapterFunctionObject.so not found after Allwmake!"
+      tail -n 60 "${TMP_DIR}/openfoam-adapter/Allwmake.log" "${TMP_DIR}/openfoam-adapter/wmake.log" 2>/dev/null || true
+      exit 1
     fi
   fi
 fi
 
 rm -rf /var/lib/apt/lists/*
 echo "[NASEER preCICE] Verification:"
-pkg-config --modversion libprecice || true
-command -v ccx_preCICE || true
-ls -la /usr/local/lib/libpreciceAdapterFunctionObject.so 2>/dev/null || true
+pkg-config --modversion libprecice
+command -v ccx_preCICE
+ls -la /usr/local/lib/libpreciceAdapterFunctionObject.so
