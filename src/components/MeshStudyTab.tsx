@@ -13,6 +13,7 @@ import { formatNumber } from '../utils/numberFormat';
 import { meshConvergenceSvg } from '../utils/vvPlots';
 import { EmptyState } from './EmptyState';
 import { RunDataTable } from './RunDataTable';
+import { withEnterpriseAuthHeaders } from '../utils/enterpriseAuth';
 
 interface MeshStudyTabProps {
   project: ThesisProject;
@@ -51,7 +52,9 @@ export const MeshStudyTab: React.FC<MeshStudyTabProps> = ({
   useEffect(() => {
     let cancelled = false;
     setKeysError(null);
-    fetch(`/api/mesh-study/key-results?simulation_type=${encodeURIComponent(simulationType)}`)
+    fetch(`/api/mesh-study/key-results?simulation_type=${encodeURIComponent(simulationType)}`, {
+      headers: withEnterpriseAuthHeaders(),
+    })
       .then(async (response) => {
         const body = await response.json().catch(() => null);
         if (!response.ok || !Array.isArray(body?.key_results)) throw new Error(body?.error ?? `HTTP ${response.status}`);

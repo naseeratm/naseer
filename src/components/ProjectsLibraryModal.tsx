@@ -42,6 +42,7 @@ import {
 } from '../types/thesis';
 import { VV_BENCHMARK_TEMPLATES, VVBenchmarkTemplate } from '../data/vvBenchmarks';
 import { exportToJournalHTML, exportToWordDocument, hasRealSimulationRun } from '../utils/exporter';
+import { STUDIO_I18N, StudioLocale } from '../utils/i18n';
 
 interface ProjectsLibraryModalProps {
   isOpen: boolean;
@@ -77,6 +78,7 @@ interface ProjectsLibraryModalProps {
     email: string,
   ) => Promise<ProjectCollaboratorsResponse>;
   onOpenVVCertification?: () => void;
+  locale?: StudioLocale;
 }
 
 type LibraryTab = 'saved' | 'benchmarks';
@@ -116,7 +118,9 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
   onInviteCollaborator,
   onRemoveCollaborator,
   onOpenVVCertification,
+  locale = 'en',
 }) => {
+  const t = STUDIO_I18N[locale];
   const [activeTab, setActiveTab] = useState<LibraryTab>('saved');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedField, setSelectedField] = useState<string>('all');
@@ -418,10 +422,10 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg sm:text-xl font-bold text-slate-100">
-                  إدارة المشاريع السحابية وسجل المراجعات (Enterprise Projects &amp; V&amp;V Hub)
+                  {t.projectsHubTitle}
                 </h2>
                 <span className="px-2 py-0.5 rounded text-[11px] font-bold font-mono bg-slate-800 text-slate-300 border border-slate-700">
-                  {projects.length} مشروع
+                  {projects.length} {t.projectsCountSuffix}
                 </span>
                 {quota && (
                   <span className="px-2 py-0.5 rounded text-[11px] font-bold font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30">
@@ -430,7 +434,7 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
                 )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                حفظ مؤسسي متعدد المستأجرين في قاعدة البيانات + تتبع الإصدارات غير التدميري (Lineage) + حزم <code className="font-mono text-sky-300">.naseer.zip</code> الموقّعة ببصمة SHA-256
+                {t.projectsHubSubtitle}
               </p>
             </div>
           </div>
@@ -438,7 +442,7 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
           <button
             onClick={onClose}
             className="w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors shrink-0"
-            title="إغلاق"
+            title="Close"
           >
             <X className="w-5 h-5" />
           </button>
@@ -450,7 +454,7 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
             <div className="flex items-center gap-2.5 min-w-[220px]">
               <HardDrive className="w-4 h-4 text-sky-400 shrink-0" />
               <div>
-                <span className="text-slate-300 font-bold block">حصة تخزين مساحة العمل (Workspace Storage Quota)</span>
+                <span className="text-slate-300 font-bold block">{t.workspaceStorageQuota}</span>
                 <span className="text-[11px] font-mono text-slate-400">
                   {quota.project_count} projects · {quota.revision_count} revisions
                 </span>

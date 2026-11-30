@@ -32,6 +32,9 @@ import {
   X,
   AlertTriangle,
   Layers,
+  Eye,
+  EyeOff,
+  Expand,
 } from 'lucide-react';
 import { MeshQualityReport, VtkFieldPayload } from '../types/thesis';
 import { ColormapType, getColorFromColormap } from '../utils/physicsEngine';
@@ -53,7 +56,7 @@ import {
 } from '../utils/binaryMeshDecoder';
 
 export type ShadingMode = 'shaded' | 'contour' | 'wireframe';
-export type ViewPreset = 'iso' | 'front' | 'top' | 'right';
+export type ViewPreset = 'iso' | 'front' | 'back' | 'top' | 'bottom' | 'right' | 'left';
 export type ActiveField = 'CFD' | 'FEA' | 'Thermal';
 export type Colormap = 'turbo' | 'jet' | 'viridis' | 'coolwarm';
 
@@ -120,17 +123,20 @@ export interface Interactive3DViewportProps {
 const CUBE_ROTATIONS: Record<ViewPreset, string> = {
   iso: 'rotateX(-28deg) rotateY(-38deg)',
   front: 'rotateX(0deg) rotateY(0deg)',
+  back: 'rotateX(0deg) rotateY(180deg)',
   top: 'rotateX(-90deg) rotateY(0deg)',
+  bottom: 'rotateX(90deg) rotateY(0deg)',
   right: 'rotateX(0deg) rotateY(-90deg)',
+  left: 'rotateX(0deg) rotateY(90deg)',
 };
 
 const CUBE_FACES: { label: string; preset: ViewPreset; transform: string }[] = [
   { label: 'FRONT', preset: 'front', transform: 'translateZ(24px)' },
-  { label: 'BACK', preset: 'front', transform: 'rotateY(180deg) translateZ(24px)' },
+  { label: 'BACK', preset: 'back', transform: 'rotateY(180deg) translateZ(24px)' },
   { label: 'RIGHT', preset: 'right', transform: 'rotateY(90deg) translateZ(24px)' },
-  { label: 'LEFT', preset: 'right', transform: 'rotateY(-90deg) translateZ(24px)' },
+  { label: 'LEFT', preset: 'left', transform: 'rotateY(-90deg) translateZ(24px)' },
   { label: 'TOP', preset: 'top', transform: 'rotateX(90deg) translateZ(24px)' },
-  { label: 'BOTTOM', preset: 'top', transform: 'rotateX(-90deg) translateZ(24px)' },
+  { label: 'BOTTOM', preset: 'bottom', transform: 'rotateX(-90deg) translateZ(24px)' },
 ];
 
 type ActiveToolType =
@@ -254,6 +260,9 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [showSurfaceGradient, setShowSurfaceGradient] = useState<boolean>(false);
   const [isExportingPng, setIsExportingPng] = useState<boolean>(false);
+  const [showAssemblyHud, setShowAssemblyHud] = useState<boolean>(false);
+  const [explodePct, setExplodePct] = useState<number>(0);
+  const [hiddenBodyIds, setHiddenBodyIds] = useState<number[]>([]);
 
   // Directive 05: Real Headless PyVista/VTK Volumetric Binary Post-Processing State
   const [postMetadata, setPostMetadata] = useState<VolumetricPostMetadata | null>(null);
@@ -706,12 +715,33 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
       targetCamPos.current = new THREE.Vector3(dist * 0.65, dist * 0.55, dist * 0.7);
     } else if (targetPreset === 'front') {
       targetCamPos.current = new THREE.Vector3(0, 0, dist);
+    } else if (targetPreset === 'back') {
+      targetCamPos.current = new THREE.Vector3(0, 0, -dist);
     } else if (targetPreset === 'top') {
       targetCamPos.current = new THREE.Vector3(0, dist, 0.001);
+    } else if (targetPreset === 'bottom') {
+      targetCamPos.current = new THREE.Vector3(0, -dist, 0.001);
     } else if (targetPreset === 'right') {
       targetCamPos.current = new THREE.Vector3(dist, 0, 0);
+    } else if (targetPreset === 'left') {
+      targetCamPos.current = new THREE.Vector3(-dist, 0, 0);
     }
   };
+
+  const detectedBodyIds = useMemo(() => {
+    const triBodies = effectiveVtkData?.triangle_bodies;
+    if (!Array.isArray(triBodies) || triBodies.length === 0) return [] as number[];
+    const unique = new Set<number>();
+    for (let i = 0; i < triBodies.length; i++) {
+      if (typeof triBodies[i] === 'number') unique.add(triBodies[i]);
+    }
+    return Array.from(unique).sort((a, b) => a - b);
+  }, [effectiveVtkData]);
+
+  useEffect(() => {
+    setHiddenBodyIds([]);
+    setExplodePct(0);
+  }, [effectiveVtkData]);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1476,7 +1506,7 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
     activeVolumetricScalarName,
   ]);
 
-  // Apply non-destructive Structural Deformation Scale & Iso-Threshold Filtering
+  // Apply non-destructive Structural Deformation Scale, Multi-Body Exploded View, Body Visibility & Iso-Threshold Filtering
   useEffect(() => {
     const mesh = vtkMeshRef.current;
     const base = baseVtkRef.current;
@@ -1484,22 +1514,91 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
 
     const geom = mesh.geometry;
     const posAttr = geom.attributes.position as THREE.BufferAttribute;
+    const src = base.normalizedPositions;
+    const out = posAttr.array as Float32Array;
+    const triBodies = effectiveVtkData?.triangle_bodies;
+    const hasMultiBody = Array.isArray(triBodies) && detectedBodyIds.length > 1;
 
-    // 1. Structural Deformation Scaling
-    if (base.displacement && base.displacement.length === base.normalizedPositions.length) {
-      const out = posAttr.array as Float32Array;
-      const d = base.displacement;
-      const src = base.normalizedPositions;
-      const factor = base.scale * deformationScale;
-      for (let i = 0; i < src.length; i++) {
-        out[i] = src[i] + d[i] * factor;
+    // 1. Base + Structural Deformation + Optional Exploded Assembly Offset
+    const hasDisp = Boolean(base.displacement && base.displacement.length === src.length);
+    const hasExplode = hasMultiBody && explodePct > 0;
+    if (hasDisp || hasExplode) {
+      out.set(src);
+      if (hasDisp && base.displacement) {
+        const d = base.displacement;
+        const factor = base.scale * deformationScale;
+        for (let i = 0; i < src.length; i++) {
+          out[i] += d[i] * factor;
+        }
       }
+      if (hasExplode && triBodies) {
+        // Compute per-body centroid and vertex-to-body ownership non-destructively
+        const vertCount = src.length / 3;
+        const vertBody = new Int32Array(vertCount).fill(-1);
+        const tris = base.triangles;
+        const sumX = new Map<number, number>();
+        const sumY = new Map<number, number>();
+        const sumZ = new Map<number, number>();
+        const counts = new Map<number, number>();
+        for (let t = 0; t < triBodies.length && t * 3 + 2 < tris.length; t++) {
+          const bId = triBodies[t];
+          for (let k = 0; k < 3; k++) {
+            const vi = tris[t * 3 + k];
+            if (vi >= 0 && vi < vertCount && vertBody[vi] === -1) {
+              vertBody[vi] = bId;
+              sumX.set(bId, (sumX.get(bId) || 0) + src[vi * 3]);
+              sumY.set(bId, (sumY.get(bId) || 0) + src[vi * 3 + 1]);
+              sumZ.set(bId, (sumZ.get(bId) || 0) + src[vi * 3 + 2]);
+              counts.set(bId, (counts.get(bId) || 0) + 1);
+            }
+          }
+        }
+        let asmX = 0;
+        let asmY = 0;
+        let asmZ = 0;
+        const bodyCentroids = new Map<number, [number, number, number]>();
+        counts.forEach((cnt, bId) => {
+          const cx = (sumX.get(bId) || 0) / cnt;
+          const cy = (sumY.get(bId) || 0) / cnt;
+          const cz = (sumZ.get(bId) || 0) / cnt;
+          bodyCentroids.set(bId, [cx, cy, cz]);
+          asmX += cx;
+          asmY += cy;
+          asmZ += cz;
+        });
+        const nb = Math.max(1, bodyCentroids.size);
+        asmX /= nb;
+        asmY /= nb;
+        asmZ /= nb;
+        const explodeFactor = (explodePct / 100) * 1.45;
+        for (let vi = 0; vi < vertCount; vi++) {
+          const bId = vertBody[vi];
+          const cen = bodyCentroids.get(bId);
+          if (!cen) continue;
+          const dx = cen[0] - asmX;
+          const dy = cen[1] - asmY;
+          const dz = cen[2] - asmZ;
+          const len = Math.hypot(dx, dy, dz);
+          if (len > 1e-6) {
+            out[vi * 3] += (dx / len) * explodeFactor * Math.max(0.6, len);
+            out[vi * 3 + 1] += (dy / len) * explodeFactor * Math.max(0.6, len);
+            out[vi * 3 + 2] += (dz / len) * explodeFactor * Math.max(0.6, len);
+          }
+        }
+      }
+      posAttr.needsUpdate = true;
+      geom.computeVertexNormals();
+    } else if (hasMultiBody) {
+      // Restore un-exploded base positions when slider returns to 0%
+      out.set(src);
       posAttr.needsUpdate = true;
       geom.computeVertexNormals();
     }
 
-    // 2. Iso-Threshold Triangle Filtering
-    if (base.scalars && (isoMinPct > 0 || isoMaxPct < 100)) {
+    // 2. Combined Multi-Body Visibility + Iso-Threshold Triangle Filtering
+    const hiddenSet = hiddenBodyIds.length > 0 ? new Set(hiddenBodyIds) : null;
+    const useIsoFilter = Boolean(base.scalars && (isoMinPct > 0 || isoMaxPct < 100));
+    if (useIsoFilter || (hiddenSet && Array.isArray(triBodies))) {
       const minV = scalarRange.min ?? 0;
       const maxV = scalarRange.max ?? 1;
       const span = maxV - minV;
@@ -1509,19 +1608,34 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
       const sc = base.scalars;
       const filtered: number[] = [];
       for (let i = 0; i < tris.length; i += 3) {
+        const triIdx = i / 3;
+        if (hiddenSet && triBodies && hiddenSet.has(triBodies[triIdx])) {
+          continue;
+        }
         const a = tris[i];
         const b = tris[i + 1];
         const c = tris[i + 2];
-        const avg = ((sc[a] ?? 0) + (sc[b] ?? 0) + (sc[c] ?? 0)) / 3;
-        if (avg >= low && avg <= high) {
-          filtered.push(a, b, c);
+        if (useIsoFilter && sc) {
+          const avg = ((sc[a] ?? 0) + (sc[b] ?? 0) + (sc[c] ?? 0)) / 3;
+          if (avg < low || avg > high) continue;
         }
+        filtered.push(a, b, c);
       }
       geom.setIndex(filtered);
     } else if (base.triangles.length > 0) {
       geom.setIndex(base.triangles);
     }
-  }, [deformationScale, isoMinPct, isoMaxPct, scalarRange.min, scalarRange.max, effectiveVtkData]);
+  }, [
+    deformationScale,
+    isoMinPct,
+    isoMaxPct,
+    scalarRange.min,
+    scalarRange.max,
+    effectiveVtkData,
+    explodePct,
+    hiddenBodyIds,
+    detectedBodyIds.length,
+  ]);
 
   // Apply Transient Time-Step Playback Frame in-place without recreating geometry
   useEffect(() => {
@@ -2625,6 +2739,22 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
           <span>Slice / Post</span>
         </button>
 
+        {detectedBodyIds.length > 1 && (
+          <button
+            type="button"
+            title="Multi-Body Visibility Hide/Show & Exploded Assembly Slider"
+            onClick={() => setShowAssemblyHud((v) => !v)}
+            className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors ${
+              showAssemblyHud || explodePct > 0 || hiddenBodyIds.length > 0
+                ? 'bg-amber-500/25 text-amber-300 ring-1 ring-amber-500/60'
+                : 'text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <Expand className="h-3.5 w-3.5" />
+            <span>Assembly ({detectedBodyIds.length})</span>
+          </button>
+        )}
+
         {integralEntries.length > 0 && (
           <button
             title="Toggle Surface & Field Integrals HUD"
@@ -3358,20 +3488,111 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
         </div>
       )}
 
-      {/* 3D View Cube */}
-      <div className="absolute right-4 top-4 z-20 flex h-[76px] w-[76px] items-center justify-center" style={{ perspective: '300px' }}>
-        <div
-          className="relative h-12 w-12 transition-transform duration-500"
-          style={{ transformStyle: 'preserve-3d', transform: CUBE_ROTATIONS[preset] }}
-        >
-          {CUBE_FACES.map((face) => (
+      {/* Multi-Body Visibility & Exploded Assembly Inspector HUD */}
+      {showAssemblyHud && detectedBodyIds.length > 1 && (
+        <div className="absolute left-4 top-20 z-20 w-64 rounded-xl border border-amber-500/40 bg-slate-950/95 p-3 shadow-2xl text-xs space-y-2.5">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+            <span className="font-bold text-amber-300 flex items-center gap-1.5">
+              <Expand className="h-3.5 w-3.5" />
+              Assembly Bodies ({detectedBodyIds.length})
+            </span>
             <button
-              key={face.label}
-              onClick={() => applyPreset(face.preset)}
-              className="absolute inset-0 flex items-center justify-center border border-slate-600/70 bg-slate-900/95 text-[8px] font-bold tracking-wider text-slate-300 shadow-md transition-all hover:bg-sky-500/40 hover:text-white"
-              style={{ transform: face.transform, backfaceVisibility: 'hidden' }}
+              type="button"
+              onClick={() => {
+                setHiddenBodyIds([]);
+                setExplodePct(0);
+              }}
+              className="font-mono text-[10px] text-sky-400 hover:underline"
             >
-              {face.label}
+              Reset
+            </button>
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between font-mono text-[10.5px] text-slate-300">
+              <span>Exploded View</span>
+              <span className="text-amber-300">{explodePct}%</span>
+            </div>
+            <input
+              aria-label="Exploded Assembly Slider"
+              type="range"
+              min={0}
+              max={100}
+              step={2}
+              value={explodePct}
+              onChange={(e) => setExplodePct(Number(e.target.value))}
+              className="w-full accent-amber-400 cursor-pointer"
+            />
+          </div>
+          <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+            {detectedBodyIds.map((bodyId) => {
+              const isHidden = hiddenBodyIds.includes(bodyId);
+              return (
+                <button
+                  key={bodyId}
+                  type="button"
+                  onClick={() =>
+                    setHiddenBodyIds((prev) =>
+                      prev.includes(bodyId) ? prev.filter((id) => id !== bodyId) : [...prev, bodyId],
+                    )
+                  }
+                  className={`flex w-full items-center justify-between rounded-lg border px-2 py-1 font-mono text-[10.5px] transition-colors ${
+                    isHidden
+                      ? 'border-slate-800 bg-slate-900/40 text-slate-500 line-through'
+                      : 'border-slate-700/80 bg-slate-900/90 text-slate-200 hover:border-amber-500/40'
+                  }`}
+                >
+                  <span>Body #{bodyId + 1}</span>
+                  {isHidden ? <EyeOff className="h-3.5 w-3.5 text-slate-500" /> : <Eye className="h-3.5 w-3.5 text-emerald-400" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 3D Orientation ViewCube + 6-Axis Quick Snap Strip */}
+      <div className="absolute right-4 top-4 z-20 flex flex-col items-center gap-1.5">
+        <div className="flex h-[74px] w-[74px] items-center justify-center" style={{ perspective: '300px' }}>
+          <div
+            className="relative h-12 w-12 transition-transform duration-500"
+            style={{ transformStyle: 'preserve-3d', transform: CUBE_ROTATIONS[preset] }}
+          >
+            {CUBE_FACES.map((face) => (
+              <button
+                key={face.label}
+                type="button"
+                onClick={() => applyPreset(face.preset)}
+                className="absolute inset-0 flex items-center justify-center border border-slate-600/70 bg-slate-900/95 text-[8px] font-bold tracking-wider text-slate-300 shadow-md transition-all hover:bg-sky-500/40 hover:text-white"
+                style={{ transform: face.transform, backfaceVisibility: 'hidden' }}
+              >
+                {face.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-4 gap-0.5 rounded-lg border border-slate-700/80 bg-slate-950/90 p-1 shadow-lg">
+          {(
+            [
+              { label: '+X', preset: 'right' },
+              { label: '-X', preset: 'left' },
+              { label: '+Y', preset: 'top' },
+              { label: '-Y', preset: 'bottom' },
+              { label: '+Z', preset: 'front' },
+              { label: '-Z', preset: 'back' },
+              { label: 'ISO', preset: 'iso' },
+            ] as Array<{ label: string; preset: ViewPreset }>
+          ).map((btn) => (
+            <button
+              key={btn.label}
+              type="button"
+              onClick={() => applyPreset(btn.preset)}
+              className={`rounded px-1 py-0.5 font-mono text-[8.5px] font-bold transition-colors ${
+                preset === btn.preset
+                  ? 'bg-sky-500 text-white'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              } ${btn.label === 'ISO' ? 'col-span-2' : ''}`}
+            >
+              {btn.label}
             </button>
           ))}
         </div>

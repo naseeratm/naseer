@@ -218,6 +218,7 @@ export function useSolverExecution(options: UseSolverExecutionOptions): UseSolve
     const requestBody: Record<string, unknown> = {
       ...baseRequest,
       project_id: currentProject.id,
+      ...(currentProject.material ? { material: currentProject.material } : {}),
       ...(appliedPhysicsOverrides || {}),
       ...(viewportBoundaryMarkers.length > 0 ? { boundary_markers: viewportBoundaryMarkers } : {}),
       ...(boundaryPatchesPayload.length > 0 ? { boundary_patches: boundaryPatchesPayload } : {}),

@@ -112,3 +112,52 @@ describe('Directive 09: Workbench Frontend Architecture, Domain Hooks & Code-Spl
     }
   });
 });
+
+describe('Directive 10: Enterprise B2B Commercial Hardening, Auth Audit Fixes & Pro 3D Controls', () => {
+  it('attaches enterprise auth headers on MeshStudyTab /api/mesh-study/key-results fetch', () => {
+    const meshStudySource = readRepoFile('src/components/MeshStudyTab.tsx');
+    assert.match(
+      meshStudySource,
+      /withEnterpriseAuthHeaders/,
+      'MeshStudyTab must import and use withEnterpriseAuthHeaders() for protected API calls',
+    );
+  });
+
+  it('wires bilingual i18n, UI RBAC Viewer read-only enforcement, and server-synced HPC config', () => {
+    const i18nSource = readRepoFile('src/utils/i18n.ts');
+    assert.match(i18nSource, /STUDIO_I18N/);
+    assert.match(i18nSource, /readOnlyViewer/);
+
+    const appSource = readRepoFile('src/App.tsx');
+    assert.match(appSource, /\/api\/enterprise\/workspace-config/, 'App.tsx must persist workspace HPC config on server');
+    assert.match(appSource, /isReadOnlyViewer/, 'App.tsx must enforce UI-level Viewer read-only locking');
+    assert.match(appSource, /refreshMetering/, 'App.tsx must refresh Core-Hours metering after runs');
+
+    const headerSource = readRepoFile('src/components/StudioHeader.tsx');
+    assert.match(headerSource, /computeMetering/, 'StudioHeader must display live Core-Hours balance');
+    assert.match(headerSource, /onToggleLocale/, 'StudioHeader must expose EN/AR locale switcher');
+  });
+
+  it('implements real backend custom materials persistence and Enterprise Admin quotas/metering/queue', () => {
+    const matSource = readRepoFile('src/components/MaterialsDatabaseModal.tsx');
+    assert.match(matSource, /\/api\/materials/, 'MaterialsDatabaseModal must persist custom materials via /api/materials');
+    assert.match(matSource, /temperatureCurve/, 'MaterialsDatabaseModal must support f(T) temperature curves');
+    assert.match(matSource, /stressStrainCurve/, 'MaterialsDatabaseModal must support nonlinear σ-ε plasticity curves');
+
+    const adminSource = readRepoFile('src/components/EnterpriseAdminModal.tsx');
+    assert.match(adminSource, /\/api\/enterprise\/metering/, 'EnterpriseAdminModal must fetch real Core-Hours metering');
+    assert.match(adminSource, /\/api\/projects\/quota/, 'EnterpriseAdminModal must manage storage quota');
+    assert.match(adminSource, /\/api\/enterprise\/auth\/change-password/, 'EnterpriseAdminModal must support Scrypt password rotation');
+    assert.match(adminSource, /\/status/, 'EnterpriseAdminModal must support user Activate/Suspend toggles');
+  });
+
+  it('provides 6-axis ViewCube orientation presets and multi-body visibility/exploded assembly controls', () => {
+    const vpSource = readRepoFile('src/components/Interactive3DViewport.tsx');
+    for (const face of ["'back'", "'left'", "'bottom'"]) {
+      assert.match(vpSource, new RegExp(face), `Interactive3DViewport must support ${face} ViewPreset`);
+    }
+    assert.match(vpSource, /Exploded Assembly Slider/, 'Interactive3DViewport must include Exploded Assembly Slider');
+    assert.match(vpSource, /hiddenBodyIds/, 'Interactive3DViewport must support per-body visibility toggling');
+  });
+});
+

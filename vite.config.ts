@@ -38,6 +38,14 @@ export default defineConfig(() => {
                 name: 'document-tools',
                 test: /node_modules\/(?:xlsx|jszip|mammoth|pako|cfb|codepage|ssf|wmf|word)\//,
               },
+              {
+                name: 'studio-properties',
+                test: /src\/components\/PropertiesPanel/,
+              },
+              {
+                name: 'studio-exporters',
+                test: /src\/utils\/exporter/,
+              },
             ],
           },
         },

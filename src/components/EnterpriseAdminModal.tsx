@@ -15,7 +15,13 @@ import {
   CheckCircle2,
   AlertTriangle,
   Lock,
+  Gauge,
+  Activity,
+  Ban,
+  Check,
+  Sliders,
 } from 'lucide-react';
+import { STUDIO_I18N, StudioLocale } from '../utils/i18n';
 
 interface EnterpriseSecuritySummary {
   auth_mode: 'local_open' | 'enforced';
@@ -79,15 +85,60 @@ interface AuditLogRow {
   created_at: string | null;
 }
 
+interface ComputeMeteringLedgerRow {
+  id: string;
+  task_id: string;
+  actor_email: string;
+  solver_type: string;
+  parallel_cores: number;
+  wall_clock_sec: number;
+  core_hours: number;
+  status: string;
+  created_at: string | null;
+}
+
+interface ComputeMeteringData {
+  workspace_id: string;
+  plan_tier: string;
+  monthly_core_hours_limit: number;
+  core_hours_used_month: number;
+  remaining_core_hours: number;
+  percent_used: number;
+  core_hours_total: number;
+  jobs_metered: number;
+  recent_entries: ComputeMeteringLedgerRow[];
+}
+
+interface WorkspaceStorageQuota {
+  workspace_id: string;
+  used_bytes: number;
+  quota_bytes: number;
+  project_count: number;
+  percent_used: number;
+}
+
+interface GlobalJobRow {
+  task_id: string;
+  status: string;
+  simulation_type?: string;
+  solver_backend?: string;
+  cores?: number;
+  wall_clock_sec?: number;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
 interface EnterpriseAdminModalProps {
   isOpen: boolean;
   onClose: () => void;
   authToken: string | null;
   onAuthTokenChange: (token: string | null) => void;
   lastTaskId: string | null;
+  onMeteringUpdated?: () => void;
+  locale?: StudioLocale;
 }
 
-type ModalTab = 'identity' | 'storage' | 'orchestration' | 'audit';
+type ModalTab = 'identity' | 'metering' | 'storage' | 'orchestration' | 'audit';
 
 export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
   isOpen,
@@ -95,7 +146,10 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
   authToken,
   onAuthTokenChange,
   lastTaskId,
+  onMeteringUpdated,
+  locale = 'en',
 }) => {
+  const t = STUDIO_I18N[locale];
   const [activeTab, setActiveTab] = useState<ModalTab>('identity');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -107,6 +161,9 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
   const [actor, setActor] = useState<EnterpriseActor | null>(null);
   const [users, setUsers] = useState<EnterpriseUserRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
+  const [metering, setMetering] = useState<ComputeMeteringData | null>(null);
+  const [storageQuota, setStorageQuota] = useState<WorkspaceStorageQuota | null>(null);
+  const [globalJobs, setGlobalJobs] = useState<GlobalJobRow[]>([]);
 
   // Bootstrap admin form
   const [bootEmail, setBootEmail] = useState('');
@@ -119,11 +176,24 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
 
+  // Change password form
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+
   // Create user form
   const [newEmail, setNewEmail] = useState('');
   const [newName, setNewName] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<'admin' | 'engineer' | 'viewer'>('engineer');
+
+  // Admin plan & quota editors
+  const [planTierInput, setPlanTierInput] = useState<'starter' | 'pro' | 'enterprise'>('pro');
+  const [coreHoursLimitInput, setCoreHoursLimitInput] = useState<string>('1000');
+  const [storageQuotaMbInput, setStorageQuotaMbInput] = useState<string>('500');
+  const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
+  const [resetTargetUserId, setResetTargetUserId] = useState<string | null>(null);
+  const [resetPasswordValue, setResetPasswordValue] = useState<string>('');
 
   const [archiving, setArchiving] = useState(false);
 
@@ -161,9 +231,12 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
         statusBody.security?.auth_mode === 'local_open' || Boolean(authToken && statusBody.current_actor);
 
       if (canQueryProtected) {
-        const [storageRes, auditRes] = await Promise.all([
+        const [storageRes, auditRes, meteringRes, quotaRes, jobsRes] = await Promise.all([
           fetch('/api/enterprise/storage/status', { headers: buildHeaders() }),
           fetch('/api/enterprise/audit-logs?limit=60', { headers: buildHeaders() }),
+          fetch('/api/enterprise/metering', { headers: buildHeaders() }),
+          fetch('/api/projects/quota', { headers: buildHeaders() }),
+          fetch('/api/jobs?limit=30', { headers: buildHeaders() }),
         ]);
         if (storageRes.ok) {
           const sb = await storageRes.json().catch(() => null);
@@ -173,6 +246,33 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
         if (auditRes.ok) {
           const ab = await auditRes.json().catch(() => null);
           if (Array.isArray(ab?.logs)) setAuditLogs(ab.logs);
+        }
+        if (meteringRes.ok) {
+          const mb = await meteringRes.json().catch(() => null);
+          if (mb?.metering) {
+            setMetering(mb.metering);
+            const tier = mb.metering.plan_tier;
+            if (tier === 'starter' || tier === 'pro' || tier === 'enterprise') {
+              setPlanTierInput(tier);
+            }
+            if (typeof mb.metering.monthly_core_hours_limit === 'number') {
+              setCoreHoursLimitInput(String(mb.metering.monthly_core_hours_limit));
+            }
+          }
+        }
+        if (quotaRes.ok) {
+          const qb = await quotaRes.json().catch(() => null);
+          const q = qb?.quota || qb;
+          if (q && typeof q.quota_bytes === 'number') {
+            setStorageQuota(q);
+            setStorageQuotaMbInput(String(Math.max(1, Math.round(q.quota_bytes / (1024 * 1024)))));
+          }
+        }
+        if (jobsRes.ok) {
+          const jb = await jobsRes.json().catch(() => null);
+          if (Array.isArray(jb?.jobs)) {
+            setGlobalJobs(jb.jobs);
+          }
         }
         const isAdmin =
           statusBody.security?.auth_mode === 'local_open' || statusBody.current_actor?.role === 'admin';
@@ -301,6 +401,177 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
     }
   };
 
+  const handleToggleUserActive = async (userRow: EnterpriseUserRow) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const nextActive = !userRow.is_active;
+      const res = await fetch(`/api/enterprise/users/${encodeURIComponent(userRow.id)}/status`, {
+        method: 'PATCH',
+        headers: buildHeaders(true),
+        body: JSON.stringify({ is_active: nextActive }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.success) {
+        throw new Error(extractErr(body, `User status update failed (${res.status})`));
+      }
+      setSuccessMsg(
+        `${nextActive ? 'Activated' : 'Suspended'} account ${userRow.email}.`,
+      );
+      await refreshAll();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to update user status');
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    if (newPwd !== confirmPwd) {
+      setErrorMsg('New password and confirmation do not match.');
+      return;
+    }
+    try {
+      const res = await fetch('/api/enterprise/auth/change-password', {
+        method: 'POST',
+        headers: buildHeaders(true),
+        body: JSON.stringify({
+          current_password: currentPwd,
+          new_password: newPwd,
+        }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.success) {
+        throw new Error(extractErr(body, `Password change failed (${res.status})`));
+      }
+      setCurrentPwd('');
+      setNewPwd('');
+      setConfirmPwd('');
+      setSuccessMsg('Password updated and logged in immutable SHA-256 audit ledger.');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Password change failed');
+    }
+  };
+
+  const handleAdminResetPassword = async (userRow: EnterpriseUserRow) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    if (resetPasswordValue.length < 10) {
+      setErrorMsg('Reset password must be at least 10 characters.');
+      return;
+    }
+    try {
+      const res = await fetch(`/api/enterprise/users/${encodeURIComponent(userRow.id)}/reset-password`, {
+        method: 'POST',
+        headers: buildHeaders(true),
+        body: JSON.stringify({ new_password: resetPasswordValue }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.success) {
+        throw new Error(extractErr(body, `Password reset failed (${res.status})`));
+      }
+      setResetTargetUserId(null);
+      setResetPasswordValue('');
+      setSuccessMsg(
+        `Password reset for ${userRow.email}. All previous session tokens have been revoked.`,
+      );
+      await refreshAll();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Admin password reset failed');
+    }
+  };
+
+  const handleSignOutWithRevocation = async () => {
+    if (authToken) {
+      await fetch('/api/enterprise/auth/logout', {
+        method: 'POST',
+        headers: buildHeaders(),
+      }).catch(() => {});
+    }
+    onAuthTokenChange(null);
+    setActor(null);
+    setSuccessMsg('Signed out, revoked session token on server, and cleared memory.');
+  };
+
+  const handleUpdateComputePlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const limitVal = Number(coreHoursLimitInput);
+    if (!Number.isFinite(limitVal) || limitVal < 1) {
+      setErrorMsg('Monthly Core-Hours limit must be at least 1.');
+      return;
+    }
+    try {
+      const res = await fetch('/api/enterprise/metering/plan', {
+        method: 'PATCH',
+        headers: buildHeaders(true),
+        body: JSON.stringify({
+          plan_tier: planTierInput,
+          monthly_core_hours_limit: limitVal,
+        }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.success) {
+        throw new Error(extractErr(body, `Plan update failed (${res.status})`));
+      }
+      setSuccessMsg(`Updated workspace plan to ${planTierInput.toUpperCase()} (${limitVal} Core-Hours/mo).`);
+      onMeteringUpdated?.();
+      await refreshAll();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to update compute plan');
+    }
+  };
+
+  const handleUpdateStorageQuota = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const mbVal = Number(storageQuotaMbInput);
+    if (!Number.isFinite(mbVal) || mbVal < 1) {
+      setErrorMsg('Storage quota must be at least 1 MB.');
+      return;
+    }
+    try {
+      const res = await fetch('/api/projects/quota', {
+        method: 'PATCH',
+        headers: buildHeaders(true),
+        body: JSON.stringify({ quota_bytes: Math.round(mbVal * 1024 * 1024) }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(extractErr(body, `Storage quota update failed (${res.status})`));
+      }
+      setSuccessMsg(`Updated workspace project storage quota to ${mbVal} MB.`);
+      await refreshAll();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to update storage quota');
+    }
+  };
+
+  const handleCancelQueuedJob = async (taskId: string) => {
+    setCancellingJobId(taskId);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(taskId)}/cancel`, {
+        method: 'POST',
+        headers: buildHeaders(),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(extractErr(body, `Cancel failed (${res.status})`));
+      }
+      setSuccessMsg(`Cancellation signal dispatched for job ${taskId.slice(0, 12)}.`);
+      await refreshAll();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to cancel job');
+    } finally {
+      setCancellingJobId(null);
+    }
+  };
+
   const handleArchiveLatestJob = async () => {
     if (!lastTaskId) return;
     setArchiving(true);
@@ -329,7 +600,9 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
   const handleDownloadPack = async (packId: string, fallbackFilename: string) => {
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/enterprise/deploy/${encodeURIComponent(packId)}`);
+      const res = await fetch(`/api/enterprise/deploy/${encodeURIComponent(packId)}`, {
+        headers: buildHeaders(),
+      });
       if (!res.ok) {
         const body = await res.json().catch(() => null);
         throw new Error(extractErr(body, `Download failed (${res.status})`));
@@ -356,11 +629,15 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
+  const isWorkspaceAdmin =
+    security?.auth_mode === 'local_open' || actor?.role === 'admin';
+
   const tabs: Array<{ id: ModalTab; label: string; icon: React.ReactNode }> = [
-    { id: 'identity', label: 'Identity & RBAC', icon: <Users className="h-3.5 w-3.5" /> },
-    { id: 'storage', label: 'S3 / MinIO Storage', icon: <HardDrive className="h-3.5 w-3.5" /> },
-    { id: 'orchestration', label: 'K8s, Slurm & CI/CD', icon: <Server className="h-3.5 w-3.5" /> },
-    { id: 'audit', label: 'Audit Trail', icon: <FileCheck2 className="h-3.5 w-3.5" /> },
+    { id: 'identity', label: t.tabIdentity, icon: <Users className="h-3.5 w-3.5" /> },
+    { id: 'metering', label: t.tabMetering, icon: <Gauge className="h-3.5 w-3.5" /> },
+    { id: 'storage', label: t.tabStorage, icon: <HardDrive className="h-3.5 w-3.5" /> },
+    { id: 'orchestration', label: t.tabOrchestration, icon: <Server className="h-3.5 w-3.5" /> },
+    { id: 'audit', label: t.tabAudit, icon: <FileCheck2 className="h-3.5 w-3.5" /> },
   ];
 
   return (
@@ -373,12 +650,8 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-slate-100">
-                Enterprise Security, S3 Object Storage & Cloud Orchestration
-              </h2>
-              <p className="text-[11px] text-slate-400">
-                Multi-Tenant RBAC · Scrypt + HS256 Auth · SHA-256 Audit Ledger · S3/MinIO · Kubernetes & Slurm HPC
-              </p>
+              <h2 className="text-sm font-semibold text-slate-100">{t.enterpriseTitle}</h2>
+              <p className="text-[11px] text-slate-400">{t.enterpriseSubtitle}</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -495,14 +768,12 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                   </div>
                   <button
                     onClick={() => {
-                      onAuthTokenChange(null);
-                      setActor(null);
-                      setSuccessMsg('Signed out and cleared in-memory session token.');
+                      void handleSignOutWithRevocation();
                     }}
                     className="flex items-center gap-1.5 rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
                   >
                     <LogOut className="h-3.5 w-3.5" />
-                    Sign Out
+                    {t.signOut}
                   </button>
                 </div>
               ) : security && !security.has_users ? (
@@ -664,19 +935,21 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                           <th className="py-2 pr-3">Name</th>
                           <th className="py-2 pr-3">Email</th>
                           <th className="py-2 pr-3">Role</th>
-                          <th className="py-2">Workspace</th>
+                          <th className="py-2 pr-3">Status</th>
+                          <th className="py-2 pr-3">Workspace</th>
+                          <th className="py-2">Password</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/70">
                         {users.length === 0 ? (
                           <tr>
-                            <td colSpan={4} className="py-4 text-center text-slate-500">
+                            <td colSpan={6} className="py-4 text-center text-slate-500">
                               No user accounts created yet.
                             </td>
                           </tr>
                         ) : (
                           users.map((u) => (
-                            <tr key={u.id}>
+                            <tr key={u.id} className={!u.is_active ? 'opacity-60' : ''}>
                               <td className="py-2 pr-3 font-medium text-slate-200">{u.full_name}</td>
                               <td className="py-2 pr-3 font-mono text-slate-300">{u.email}</td>
                               <td className="py-2 pr-3">
@@ -690,7 +963,74 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                                   <option value="admin">admin</option>
                                 </select>
                               </td>
-                              <td className="py-2 font-mono text-[11px] text-slate-400">{u.workspace_id}</td>
+                              <td className="py-2 pr-3">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleUserActive(u)}
+                                  disabled={actor?.email === u.email}
+                                  title={
+                                    actor?.email === u.email
+                                      ? 'You cannot suspend your own active admin account'
+                                      : u.is_active
+                                        ? 'Suspend user account'
+                                        : 'Reactivate user account'
+                                  }
+                                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                                    u.is_active
+                                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-rose-500/15 hover:border-rose-500/40 hover:text-rose-200'
+                                      : 'border-rose-500/40 bg-rose-500/15 text-rose-300 hover:bg-emerald-500/15 hover:border-emerald-500/40 hover:text-emerald-200'
+                                  }`}
+                                >
+                                  {u.is_active ? <Check className="h-3 w-3" /> : <Ban className="h-3 w-3" />}
+                                  <span>{u.is_active ? 'ACTIVE' : 'SUSPENDED'}</span>
+                                </button>
+                              </td>
+                              <td className="py-2 pr-3 font-mono text-[11px] text-slate-400">{u.workspace_id}</td>
+                              <td className="py-2">
+                                {resetTargetUserId === u.id ? (
+                                  <div className="flex items-center gap-1">
+                                    <input
+                                      type="password"
+                                      minLength={10}
+                                      value={resetPasswordValue}
+                                      onChange={(e) => setResetPasswordValue(e.target.value)}
+                                      placeholder="New >=10 chars"
+                                      className="w-28 rounded border border-amber-500/50 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-100"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        void handleAdminResetPassword(u);
+                                      }}
+                                      className="rounded bg-amber-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-500"
+                                    >
+                                      Set
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setResetTargetUserId(null);
+                                        setResetPasswordValue('');
+                                      }}
+                                      className="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-slate-200"
+                                    >
+                                      ✕
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setResetTargetUserId(u.id);
+                                      setResetPasswordValue('');
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300 hover:bg-amber-500/20"
+                                  >
+                                    <KeyRound className="h-3 w-3" />
+                                    <span>{t.resetPassword}</span>
+                                  </button>
+                                )}
+                              </td>
                             </tr>
                           ))
                         )}
@@ -699,6 +1039,307 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* Self-Service Password Rotation (Authenticated Users) */}
+              {actor && actor.authenticated && (
+                <form
+                  onSubmit={handleChangePassword}
+                  className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/60 p-4"
+                >
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+                    <KeyRound className="h-4 w-4 text-amber-400" />
+                    Change Account Password (Scrypt Rotation)
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                    <input
+                      type="password"
+                      required
+                      value={currentPwd}
+                      onChange={(e) => setCurrentPwd(e.target.value)}
+                      placeholder="Current password"
+                      className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={10}
+                      value={newPwd}
+                      onChange={(e) => setNewPwd(e.target.value)}
+                      placeholder="New password (>=10 chars)"
+                      className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={10}
+                      value={confirmPwd}
+                      onChange={(e) => setConfirmPwd(e.target.value)}
+                      placeholder="Confirm new password"
+                      className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500"
+                    >
+                      Update Password
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'metering' && (
+            <div className="space-y-5">
+              {/* Compute Core-Hours & Storage Quotas Grid */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {/* Core-Hours Metering Card */}
+                <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/60 p-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-sky-300">
+                      <Gauge className="h-4 w-4" />
+                      Compute Core-Hours Metering (MTD)
+                    </div>
+                    <span className="rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] uppercase text-sky-300">
+                      {metering?.plan_tier || 'pro'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 font-mono text-xs">
+                    <div className="rounded border border-slate-800 bg-slate-900/70 p-2">
+                      <div className="text-[10px] text-slate-400">Used (MTD)</div>
+                      <div className="mt-0.5 font-bold text-slate-100">
+                        {metering ? metering.core_hours_used_month.toFixed(3) : '0.000'} CH
+                      </div>
+                    </div>
+                    <div className="rounded border border-slate-800 bg-slate-900/70 p-2">
+                      <div className="text-[10px] text-slate-400">Monthly Cap</div>
+                      <div className="mt-0.5 font-bold text-sky-300">
+                        {metering ? metering.monthly_core_hours_limit.toFixed(0) : '1000'} CH
+                      </div>
+                    </div>
+                    <div className="rounded border border-slate-800 bg-slate-900/70 p-2">
+                      <div className="text-[10px] text-slate-400">Remaining</div>
+                      <div className="mt-0.5 font-bold text-emerald-300">
+                        {metering ? metering.remaining_core_hours.toFixed(2) : '1000.00'} CH
+                      </div>
+                    </div>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full transition-all ${
+                        (metering?.percent_used ?? 0) >= 90
+                          ? 'bg-rose-500'
+                          : (metering?.percent_used ?? 0) >= 75
+                            ? 'bg-amber-400'
+                            : 'bg-sky-500'
+                      }`}
+                      style={{ width: `${Math.min(100, metering?.percent_used ?? 0)}%` }}
+                    />
+                  </div>
+                  {isWorkspaceAdmin && (
+                    <form onSubmit={handleUpdateComputePlan} className="grid grid-cols-3 gap-2 pt-1">
+                      <select
+                        value={planTierInput}
+                        onChange={(e) => setPlanTierInput(e.target.value as 'starter' | 'pro' | 'enterprise')}
+                        className="rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-100"
+                      >
+                        <option value="starter">Starter</option>
+                        <option value="pro">Pro</option>
+                        <option value="enterprise">Enterprise</option>
+                      </select>
+                      <input
+                        type="number"
+                        min={1}
+                        step={10}
+                        value={coreHoursLimitInput}
+                        onChange={(e) => setCoreHoursLimitInput(e.target.value)}
+                        placeholder="Core-Hours Cap"
+                        className="rounded border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                      <button
+                        type="submit"
+                        className="rounded bg-sky-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+                      >
+                        Save Plan
+                      </button>
+                    </form>
+                  )}
+                </div>
+
+                {/* Project Storage Quota Card */}
+                <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/60 p-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
+                      <Sliders className="h-4 w-4" />
+                      Workspace Project Storage Quota
+                    </div>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      {storageQuota ? `${storageQuota.project_count} Projects` : '—'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 font-mono text-xs">
+                    <div className="rounded border border-slate-800 bg-slate-900/70 p-2">
+                      <div className="text-[10px] text-slate-400">Used</div>
+                      <div className="mt-0.5 font-bold text-slate-100">
+                        {storageQuota ? formatBytes(storageQuota.used_bytes) : '0 B'}
+                      </div>
+                    </div>
+                    <div className="rounded border border-slate-800 bg-slate-900/70 p-2">
+                      <div className="text-[10px] text-slate-400">Quota</div>
+                      <div className="mt-0.5 font-bold text-emerald-300">
+                        {storageQuota ? formatBytes(storageQuota.quota_bytes) : '500 MB'}
+                      </div>
+                    </div>
+                    <div className="rounded border border-slate-800 bg-slate-900/70 p-2">
+                      <div className="text-[10px] text-slate-400">Utilization</div>
+                      <div className="mt-0.5 font-bold text-slate-200">
+                        {storageQuota ? `${storageQuota.percent_used.toFixed(1)}%` : '0.0%'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className="h-full bg-emerald-500 transition-all"
+                      style={{ width: `${Math.min(100, storageQuota?.percent_used ?? 0)}%` }}
+                    />
+                  </div>
+                  {isWorkspaceAdmin && (
+                    <form onSubmit={handleUpdateStorageQuota} className="grid grid-cols-3 gap-2 pt-1">
+                      <input
+                        type="number"
+                        min={1}
+                        step={50}
+                        value={storageQuotaMbInput}
+                        onChange={(e) => setStorageQuotaMbInput(e.target.value)}
+                        placeholder="Quota (MB)"
+                        className="col-span-2 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                      <button
+                        type="submit"
+                        className="rounded bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                      >
+                        Set MB Cap
+                      </button>
+                    </form>
+                  )}
+                </div>
+              </div>
+
+              {/* Global Workspace Simulation Job Queue */}
+              <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+                    <Activity className="h-4 w-4 text-sky-400" />
+                    Workspace Simulation Job Queue ({globalJobs.length} recent)
+                  </div>
+                  <span className="font-mono text-[10px] text-slate-400">Live Docker / Celery Registry</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="border-b border-slate-800 text-[10px] uppercase text-slate-400">
+                      <tr>
+                        <th className="py-2 pr-3">Task ID</th>
+                        <th className="py-2 pr-3">Physics</th>
+                        <th className="py-2 pr-3">Status</th>
+                        <th className="py-2 pr-3">Created</th>
+                        <th className="py-2 text-right">Control</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {globalJobs.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-4 text-center text-slate-500">
+                            No simulation jobs recorded in this workspace yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        globalJobs.map((job) => {
+                          const isActive = job.status === 'running' || job.status === 'queued' || job.status === 'pending';
+                          return (
+                            <tr key={job.task_id}>
+                              <td className="py-2 pr-3 font-mono text-slate-200">{job.task_id.slice(0, 14)}…</td>
+                              <td className="py-2 pr-3 font-mono text-slate-300">{job.simulation_type || 'CAE'}</td>
+                              <td className="py-2 pr-3">
+                                <span
+                                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] uppercase ${
+                                    job.status === 'completed'
+                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                      : isActive
+                                        ? 'bg-sky-500/20 text-sky-300'
+                                        : 'bg-rose-500/15 text-rose-300'
+                                  }`}
+                                >
+                                  {job.status}
+                                </span>
+                              </td>
+                              <td className="py-2 pr-3 font-mono text-slate-400">
+                                {job.created_at ? job.created_at.replace('T', ' ').slice(0, 19) : '—'}
+                              </td>
+                              <td className="py-2 text-right">
+                                {isActive && actor?.role !== 'viewer' ? (
+                                  <button
+                                    type="button"
+                                    disabled={cancellingJobId === job.task_id}
+                                    onClick={() => handleCancelQueuedJob(job.task_id)}
+                                    className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 font-mono text-[10px] text-rose-300 hover:bg-rose-500/25 disabled:opacity-40"
+                                  >
+                                    {cancellingJobId === job.task_id ? 'Cancelling…' : 'Cancel'}
+                                  </button>
+                                ) : (
+                                  <span className="font-mono text-[10px] text-slate-500">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Recent Compute Metering Ledger */}
+              <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4">
+                <div className="mb-3 text-xs font-semibold text-slate-200">
+                  Metered Core-Hours Ledger ({metering?.jobs_metered ?? 0} total billed runs)
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="border-b border-slate-800 text-[10px] uppercase text-slate-400">
+                      <tr>
+                        <th className="py-2 pr-3">Task</th>
+                        <th className="py-2 pr-3">Engineer</th>
+                        <th className="py-2 pr-3">Solver</th>
+                        <th className="py-2 pr-3">Cores</th>
+                        <th className="py-2 pr-3">Wall-Clock</th>
+                        <th className="py-2 text-right">Core-Hours</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {!metering || metering.recent_entries.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-4 text-center text-slate-500">
+                            No completed metered runs yet. Run a solver job to record real Core-Hours.
+                          </td>
+                        </tr>
+                      ) : (
+                        metering.recent_entries.map((entry) => (
+                          <tr key={entry.id}>
+                            <td className="py-2 pr-3 font-mono text-slate-200">{entry.task_id.slice(0, 12)}…</td>
+                            <td className="py-2 pr-3 font-mono text-slate-300">{entry.actor_email}</td>
+                            <td className="py-2 pr-3 font-mono text-sky-300">{entry.solver_type}</td>
+                            <td className="py-2 pr-3 font-mono text-slate-200">{entry.parallel_cores}</td>
+                            <td className="py-2 pr-3 font-mono text-slate-400">{Number(entry.wall_clock_sec || 0).toFixed(1)} s</td>
+                            <td className="py-2 text-right font-mono font-semibold text-emerald-300">
+                              {Number(entry.core_hours || 0).toFixed(4)} CH
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           )}
 

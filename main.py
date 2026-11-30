@@ -34,6 +34,8 @@ from backend.cad_occ import (
     prepare_multibody_assembly,
 )
 from backend.file_parser import parse_engineering_file
+from backend.enterprise_saas_store import EnterpriseSaaSStore, SaaSStoreError
+from backend.physics_ai_surrogate import PhysicsAISurrogateService, SurrogateError
 from backend.project_store import ProjectStoreError, ProjectStoreService
 from backend.volumetric_post import (
     HAS_PYVISTA,
@@ -74,6 +76,8 @@ job_repository = JobRepository()
 security_service = EnterpriseSecurityService(job_repository.engine)
 object_storage = ObjectStorageService()
 project_store = ProjectStoreService(job_repository.engine, object_storage=object_storage)
+saas_store = EnterpriseSaaSStore(job_repository.engine)
+surrogate_service = PhysicsAISurrogateService(job_repository.engine, job_repository=job_repository)
 
 app = FastAPI(title="NASEER Universal CAE Engine API")
 
@@ -490,6 +494,22 @@ async def project_store_error_handler(request: Request, exc: ProjectStoreError):
     )
 
 
+@app.exception_handler(SaaSStoreError)
+async def saas_store_error_handler(request: Request, exc: SaaSStoreError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"success": False, "code": exc.code, "error": exc.message},
+    )
+
+
+@app.exception_handler(SurrogateError)
+async def surrogate_error_handler(request: Request, exc: SurrogateError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"success": False, "code": exc.code, "error": exc.detail},
+    )
+
+
 def _actor_workspace(actor: Dict[str, Any]) -> str:
     return str(actor.get("workspace_id") or "ws-default").strip() or "ws-default"
 
@@ -728,9 +748,11 @@ async def run_simulation(request: SimulationRequest, http_request: Request):
     _validate_request_cad_paths(payload)
     physics_type = classify_physics(payload)
 
+    ws_id = _actor_workspace(actor)
+    saas_store.check_compute_allowance(ws_id)
+
     if payload["execution_mode"] == "celery":
         task_id = str(uuid.uuid4())
-        ws_id = _actor_workspace(actor)
         try:
             job_repository.create(task_id, {**payload, "physics_type": physics_type, "workspace_id": ws_id})
             celery_app.send_task(
@@ -760,11 +782,13 @@ async def run_simulation(request: SimulationRequest, http_request: Request):
                 content={"success": False, "code": "BROKER_UNAVAILABLE", "error": str(e)},
             )
     else:
+        direct_started = time.perf_counter()
         result = execute_simulation(payload)
+        direct_wall = max(0.0, time.perf_counter() - direct_started)
         security_service.record_audit(
             actor_email=actor["email"],
             actor_role=actor["role"],
-            workspace_id=_actor_workspace(actor),
+            workspace_id=ws_id,
             action="simulation.run_direct",
             resource=f"physics:{physics_type}",
             status="allowed" if result.get("status") != "error" else "failed",
@@ -776,6 +800,19 @@ async def run_simulation(request: SimulationRequest, http_request: Request):
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 content={"success": False, "code": "SIMULATION_FAILED", "error": result.get("error"), "result": result},
             )
+        try:
+            saas_store.record_compute_usage(
+                workspace_id=ws_id,
+                task_id=f"direct-{uuid.uuid4().hex[:12]}",
+                project_id=payload.get("project_id"),
+                actor_email=actor["email"],
+                solver_type=str(physics_type),
+                parallel_cores=int(payload.get("parallel_cores") or 1),
+                wall_clock_sec=float(result.get("process_time") or direct_wall),
+                status="COMPLETED",
+            )
+        except Exception:
+            pass
         return {"success": True, "result": result}
 
 
@@ -794,6 +831,21 @@ def _build_live_job_snapshot(task_id: str, workspace_id: Optional[str] = None) -
     )
     if job_wall is not None:
         job["wall_clock_sec"] = job_wall
+        if status_upper == "COMPLETED":
+            try:
+                job_payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+                saas_store.record_compute_usage(
+                    workspace_id=str(job.get("workspace_id") or workspace_id or "ws-default"),
+                    task_id=task_id,
+                    project_id=job.get("project_id") or job_payload.get("project_id"),
+                    actor_email=str(job_payload.get("actor_email") or "worker@naseer.local"),
+                    solver_type=str(job.get("physics_type") or job_payload.get("simulation_type") or "CFD"),
+                    parallel_cores=int(job_payload.get("parallel_cores") or 1),
+                    wall_clock_sec=float(job_wall),
+                    status="COMPLETED",
+                )
+            except Exception:
+                pass
 
     # Surface partial mesh-study levels / V&V results stored in JobRepository during RUNNING
     raw_res = job.get("result")
@@ -2769,6 +2821,508 @@ def remove_workspace_project_collaborator(
         ip_address=client_ip,
     )
     return {"success": True, **result}
+
+
+# ---------------------------------------------------------------------------
+# Directive 10: Enterprise SaaS Metering (Core-Hours), Plan/Config & Custom Materials
+# ---------------------------------------------------------------------------
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=256)
+    new_password: str = Field(..., min_length=10, max_length=256)
+
+
+class UpdateUserStatusRequest(BaseModel):
+    is_active: bool
+
+
+class UpdateWorkspacePlanRequest(BaseModel):
+    plan_tier: str = Field(..., min_length=2, max_length=32)
+    monthly_core_hours_limit: Optional[float] = Field(default=None, gt=0)
+
+
+class CustomMaterialRequest(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=64)
+    name: str = Field(..., min_length=1, max_length=255)
+    category: str = Field(default="Company Custom", max_length=64)
+    phaseOrType: str = Field(default="Solid", max_length=32)
+    density: str = Field(default="", max_length=64)
+    viscosity: str = Field(default="", max_length=64)
+    thermalConductivity: str = Field(default="", max_length=64)
+    specificHeat: str = Field(default="", max_length=64)
+    elasticModulus: str = Field(default="", max_length=64)
+    poissonRatio: str = Field(default="", max_length=64)
+    yieldStrength: str = Field(default="", max_length=64)
+    temperatureCurve: Optional[List[Dict[str, Any]]] = None
+    stressStrainCurve: Optional[List[Dict[str, Any]]] = None
+    notes: str = Field(default="", max_length=2000)
+
+
+class AdminResetPasswordRequest(BaseModel):
+    new_password: str = Field(..., min_length=10, max_length=256)
+
+
+@app.post("/api/enterprise/auth/logout")
+def logout_enterprise_session(http_request: Request):
+    """Server-side JWT jti revocation on logout with SHA-256 audit logging."""
+    client_ip = http_request.client.host if http_request.client else "local"
+    res = security_service.revoke_token(
+        http_request.headers.get("authorization"),
+        ip_address=client_ip,
+    )
+    return {"success": True, **res}
+
+
+@app.post("/api/enterprise/auth/change-password")
+def change_enterprise_password(body: ChangePasswordRequest, http_request: Request):
+    """Authenticated user: change password with real Scrypt verification and audit trail."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    client_ip = http_request.client.host if http_request.client else "local"
+    res = security_service.change_password(
+        actor=actor,
+        current_password=body.current_password,
+        new_password=body.new_password,
+        ip_address=client_ip,
+    )
+    return {"success": True, **res}
+
+
+@app.post("/api/enterprise/users/{user_id}/reset-password")
+def admin_reset_enterprise_user_password(
+    user_id: str,
+    body: AdminResetPasswordRequest,
+    http_request: Request,
+):
+    """Admin-only (same workspace): reset user password with Scrypt and immediately revoke prior tokens."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
+    client_ip = http_request.client.host if http_request.client else "local"
+    res = security_service.admin_reset_password(
+        user_id=user_id,
+        new_password=body.new_password,
+        actor=actor,
+        ip_address=client_ip,
+    )
+    return {"success": True, **res}
+
+
+@app.patch("/api/enterprise/users/{user_id}/status")
+def update_enterprise_user_status(user_id: str, body: UpdateUserStatusRequest, http_request: Request):
+    """Admin-only: activate or deactivate a user account."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
+    client_ip = http_request.client.host if http_request.client else "local"
+    user = security_service.set_user_active(
+        user_id=user_id,
+        is_active=body.is_active,
+        actor=actor,
+        ip_address=client_ip,
+    )
+    return {"success": True, "user": user}
+
+
+@app.get("/api/enterprise/metering")
+def get_workspace_compute_metering(http_request: Request):
+    """Return real tenant-isolated Core-Hours usage, plan tier, and recent compute ledger entries."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    summary = saas_store.get_compute_metering(ws_id)
+    return {"success": True, "metering": summary}
+
+
+@app.patch("/api/enterprise/metering/plan")
+def update_workspace_compute_plan(body: UpdateWorkspacePlanRequest, http_request: Request):
+    """Admin-only: configure workspace commercial plan tier and monthly Core-Hours quota."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    summary = saas_store.set_workspace_plan(
+        ws_id,
+        plan_tier=body.plan_tier,
+        monthly_core_hours_limit=body.monthly_core_hours_limit,
+    )
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="metering.update_plan",
+        resource=f"workspace:{ws_id}",
+        status="allowed",
+        detail={
+            "plan_tier": summary["plan_tier"],
+            "monthly_core_hours_limit": summary["monthly_core_hours_limit"],
+        },
+        ip_address=client_ip,
+    )
+    return {"success": True, "metering": summary}
+
+
+@app.get("/api/enterprise/workspace-config")
+def get_workspace_hpc_config(http_request: Request):
+    """Retrieve persistent per-workspace HPC cluster configuration stored on the server."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    cfg = saas_store.get_workspace_cloud_config(ws_id)
+    return {"success": True, "workspace_id": ws_id, "config": cfg}
+
+
+@app.put("/api/enterprise/workspace-config")
+def save_workspace_hpc_config(body: Dict[str, Any], http_request: Request):
+    """Persist per-workspace HPC cluster configuration on the server database."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    saved = saas_store.save_workspace_cloud_config(ws_id, body if isinstance(body, dict) else {})
+    return {"success": True, "workspace_id": ws_id, "config": saved}
+
+
+@app.get("/api/materials")
+def list_workspace_materials(http_request: Request):
+    """List tenant-isolated custom engineering materials persisted in the workspace database."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    return {"success": True, "workspace_id": ws_id, "materials": saas_store.list_materials(ws_id)}
+
+
+@app.post("/api/materials")
+def save_workspace_material(body: CustomMaterialRequest, http_request: Request):
+    """Create or update a custom engineering material (with optional f(T) and σ-ε curves)."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    saved = saas_store.save_material(ws_id, actor["email"], body.model_dump())
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="material.save",
+        resource=f"material:{saved['id']}",
+        status="allowed",
+        detail={"name": saved["name"], "phase": saved["phaseOrType"]},
+        ip_address=client_ip,
+    )
+    return JSONResponse(status_code=status.HTTP_201_CREATED, content={"success": True, "material": saved})
+
+
+@app.delete("/api/materials/{material_id}")
+def delete_workspace_material(material_id: str, http_request: Request):
+    """Delete a custom engineering material strictly within the caller's workspace."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    saas_store.delete_material(ws_id, material_id)
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="material.delete",
+        resource=f"material:{material_id}",
+        status="allowed",
+        ip_address=client_ip,
+    )
+    return {"success": True, "deleted_id": material_id}
+
+
+# ---------------------------------------------------------
+# 10. Hybrid Physics-AI Surrogate Engine (Exact GP / Kriging + UQ)
+# ---------------------------------------------------------
+class SurrogateTrainRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    input_features: List[str] = Field(..., min_length=1, max_length=32)
+    target_metrics: List[str] = Field(..., min_length=1, max_length=16)
+    kernel: str = Field(default="matern52", pattern="^(matern52|rbf)$")
+    job_ids: Optional[List[str]] = None
+    samples: Optional[List[Dict[str, Any]]] = None
+    project_id: Optional[str] = Field(default=None, max_length=128)
+    physics_type: Optional[str] = Field(default=None, max_length=64)
+    max_skewness_limit: Optional[float] = Field(default=None, gt=0.0, le=10.0)
+    min_orthogonal_quality_limit: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+
+
+class SurrogatePredictRequest(BaseModel):
+    parameters: Dict[str, float] = Field(default_factory=dict)
+
+
+class SurrogateResponseSurfaceRequest(BaseModel):
+    x_param: str = Field(..., min_length=1, max_length=128)
+    y_param: str = Field(..., min_length=1, max_length=128)
+    target_metric: str = Field(..., min_length=1, max_length=128)
+    fixed_params: Dict[str, float] = Field(default_factory=dict)
+    grid_size: int = Field(default=25, ge=5, le=60)
+
+
+class SurrogateVerifyPointRequest(BaseModel):
+    parameters: Dict[str, float] = Field(default_factory=dict)
+    base_payload: Optional[Dict[str, Any]] = None
+    execution_mode: str = Field(default="celery", pattern="^(celery|direct)$")
+
+
+_SURROGATE_PARAM_TO_SOLVER_KEY: Dict[str, str] = {
+    "inlet_velocity": "velocity",
+    "domain_length": "width_x",
+    "domain_height": "height_y",
+    "domain_depth": "depth_z",
+    "ambient_temp": "temperature",
+    "solid_conductivity_k": "thermal_conductivity_k",
+}
+
+
+@app.get("/api/surrogate/candidates")
+def list_surrogate_training_candidates(
+    http_request: Request,
+    project_id: Optional[str] = None,
+):
+    """Return strictly COMPLETED real Docker solver runs in the caller's workspace usable as GP training data."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    data = surrogate_service.list_candidates(ws_id, project_id=project_id)
+    return {"success": True, **data}
+
+
+@app.get("/api/surrogate/models")
+def list_surrogate_models(
+    http_request: Request,
+    project_id: Optional[str] = None,
+):
+    """List workspace-isolated Physics-AI surrogate models."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    models = surrogate_service.list_models(ws_id, project_id=project_id)
+    return {"success": True, "workspace_id": ws_id, "models": models}
+
+
+@app.post("/api/surrogate/train")
+def train_surrogate_model(body: SurrogateTrainRequest, http_request: Request):
+    """Engineer+: Train an exact ARD Gaussian Process surrogate strictly from real COMPLETED workspace jobs."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    model = surrogate_service.train_model(
+        workspace_id=ws_id,
+        actor_email=actor["email"],
+        name=body.name,
+        input_features=body.input_features,
+        target_metrics=body.target_metrics,
+        kernel=body.kernel,
+        job_ids=body.job_ids,
+        samples=body.samples,
+        project_id=body.project_id,
+        physics_type=body.physics_type,
+        max_skewness_limit=body.max_skewness_limit,
+        min_orthogonal_quality_limit=body.min_orthogonal_quality_limit,
+    )
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="surrogate.train",
+        resource=f"surrogate:{model['id']}",
+        status="allowed",
+        detail={
+            "name": model["name"],
+            "kernel": model["kernel"],
+            "sample_count": model["sample_count"],
+            "sha256": model["sha256"],
+            "excluded_by_quality_gate": len(model.get("excluded_by_quality_gate") or []),
+        },
+        ip_address=client_ip,
+    )
+    return JSONResponse(status_code=status.HTTP_201_CREATED, content={"success": True, "model": model})
+
+
+@app.get("/api/surrogate/models/{model_id}")
+def get_surrogate_model_detail(model_id: str, http_request: Request):
+    """Return full surrogate metadata, LOOCV trust metrics, provenance, and verification history."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    model = surrogate_service.get_model(ws_id, model_id)
+    return {"success": True, "model": model}
+
+
+@app.delete("/api/surrogate/models/{model_id}")
+def delete_surrogate_model(model_id: str, http_request: Request):
+    """Engineer+: Delete a surrogate model strictly within the caller's workspace."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    res = surrogate_service.delete_model(ws_id, model_id)
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="surrogate.delete",
+        resource=f"surrogate:{model_id}",
+        status="allowed",
+        ip_address=client_ip,
+    )
+    return {"success": True, **res}
+
+
+@app.post("/api/surrogate/models/{model_id}/predict")
+def predict_surrogate_point(model_id: str, body: SurrogatePredictRequest, http_request: Request):
+    """Viewer+: Instant millisecond GP prediction with exact 95% confidence bounds and domain warning."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    result = surrogate_service.predict(ws_id, model_id, body.parameters)
+    return {"success": True, **result}
+
+
+@app.post("/api/surrogate/models/{model_id}/response-surface")
+def compute_surrogate_response_surface(
+    model_id: str,
+    body: SurrogateResponseSurfaceRequest,
+    http_request: Request,
+):
+    """Viewer+: Evaluate a 2D mean + uncertainty contour grid with overlaid real Docker training points."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    surface = surrogate_service.response_surface(
+        ws_id,
+        model_id,
+        x_param=body.x_param,
+        y_param=body.y_param,
+        target_metric=body.target_metric,
+        fixed_params=body.fixed_params,
+        grid_size=body.grid_size,
+    )
+    return {"success": True, **surface}
+
+
+@app.post("/api/surrogate/models/{model_id}/verify-point")
+def verify_surrogate_point_on_solver(
+    model_id: str,
+    body: SurrogateVerifyPointRequest,
+    http_request: Request,
+):
+    """Engineer+: Predict via GP, dispatch a REAL workspace-scoped Docker solver job, and link verification."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    saas_store.check_compute_allowance(ws_id)
+
+    model_detail = surrogate_service.get_model(ws_id, model_id)
+    prediction = surrogate_service.predict(ws_id, model_id, body.parameters)
+    query_params = prediction["query_parameters"]
+
+    # Build real solver payload from last training job payload (or supplied base_payload) + exact query overrides
+    merged_payload: Dict[str, Any] = {}
+    training_ids = model_detail.get("training_task_ids") or []
+    if training_ids:
+        ref_job = _repo_get_job(str(training_ids[-1]), workspace_id=ws_id)
+        if ref_job and isinstance(ref_job.get("payload"), dict):
+            merged_payload.update(ref_job["payload"])
+    if isinstance(body.base_payload, dict):
+        merged_payload.update(body.base_payload)
+
+    merged_payload.setdefault("simulation_type", model_detail.get("physics_type") or "CFD_Incompressible")
+    merged_payload["execution_mode"] = body.execution_mode
+    merged_payload["workspace_id"] = ws_id
+    merged_payload["actor_email"] = actor["email"]
+    if model_detail.get("project_id") and not merged_payload.get("project_id"):
+        merged_payload["project_id"] = model_detail["project_id"]
+
+    _MESH_DIAGNOSTIC_KEYS = {
+        "mesh_max_skewness",
+        "mesh_min_orthogonal_quality",
+        "mesh_avg_quality",
+        "mesh_max_aspect_ratio",
+        "mesh_elements_count",
+    }
+    for fname, fval in query_params.items():
+        if fname in _MESH_DIAGNOSTIC_KEYS:
+            continue
+        merged_payload[fname] = fval
+        mapped_key = _SURROGATE_PARAM_TO_SOLVER_KEY.get(fname)
+        if mapped_key:
+            merged_payload[mapped_key] = fval
+    merged_payload["parameters"] = dict(query_params)
+
+    _validate_request_cad_paths(merged_payload)
+    physics_type = classify_physics(merged_payload)
+    merged_payload["physics_type"] = physics_type
+    task_id = str(uuid.uuid4())
+
+    job_repository.create(task_id, merged_payload)
+    verif = surrogate_service.create_verification(
+        workspace_id=ws_id,
+        model_id=model_id,
+        task_id=task_id,
+        query_parameters=query_params,
+        predicted=prediction["predictions"],
+    )
+
+    try:
+        celery_app.send_task(
+            "universal_dispatcher.run_simulation",
+            args=[merged_payload],
+            kwargs={},
+            task_id=task_id,
+        )
+    except Exception as exc:
+        job_repository.update(task_id, status="FAILED", error=str(exc))
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"success": False, "code": "BROKER_UNAVAILABLE", "error": str(exc)},
+        )
+
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="surrogate.verify_point",
+        resource=f"surrogate:{model_id}:job:{task_id}",
+        status="allowed",
+        detail={"verification_id": verif["id"], "physics_type": physics_type},
+        ip_address=client_ip,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content={
+            "success": True,
+            "verification_id": verif["id"],
+            "task_id": task_id,
+            "predicted": prediction["predictions"],
+            "query_parameters": query_params,
+            "in_domain": prediction["in_domain"],
+            "extrapolation_ratio": prediction["extrapolation_ratio"],
+            "extrapolation_warning": prediction["extrapolation_warning"],
+            "status": "QUEUED",
+        },
+    )
+
+
+@app.get("/api/surrogate/models/{model_id}/verifications/{verification_id}")
+def get_surrogate_verification_status(model_id: str, verification_id: str, http_request: Request):
+    """Viewer+: Poll linked Docker verification job and compute real Predicted vs. Actual error metrics."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    verif = surrogate_service.get_verification(ws_id, model_id, verification_id)
+    return {"success": True, "verification": verif}
+
+
+@app.post("/api/surrogate/models/{model_id}/verifications/{verification_id}/augment")
+def augment_surrogate_with_verification(model_id: str, verification_id: str, http_request: Request):
+    """Engineer+: Closed-loop Active Learning — append verified Docker run and retrain GP hyperparameters."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    res = surrogate_service.augment_model_with_verification(
+        workspace_id=ws_id,
+        model_id=model_id,
+        verification_id=verification_id,
+        actor_email=actor["email"],
+    )
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="surrogate.augment",
+        resource=f"surrogate:{model_id}",
+        status="allowed",
+        detail={
+            "verification_id": verification_id,
+            "sample_count": res["model"]["sample_count"],
+            "new_sha256": res["model"]["sha256"],
+        },
+        ip_address=client_ip,
+    )
+    return {"success": True, **res}
 
 
 if __name__ == "__main__":

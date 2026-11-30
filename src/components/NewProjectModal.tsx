@@ -303,7 +303,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                 type="text"
                 value={author}
                 onChange={(e) => setAuthor(e.target.value)}
-                placeholder="Naseer"
+                placeholder="e.g., Lead CAE Engineer"
                 className="w-full px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 focus:border-sky-500 text-white focus:outline-none"
               />
             </div>

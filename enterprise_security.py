@@ -26,6 +26,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -100,6 +101,15 @@ if HAS_SQLALCHEMY:
         ip_address: Mapped[str] = mapped_column(String(64), nullable=False, default="local")
         prev_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="GENESIS")
         entry_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+        created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    class RevokedToken(Base):  # type: ignore[misc]
+        __tablename__ = "cae_revoked_tokens"
+
+        jti: Mapped[str] = mapped_column(String(128), primary_key=True)
+        user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+        revoked_before: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+        expires_at: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
         created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
 
 
@@ -199,6 +209,10 @@ class EnterpriseSecurityService:
 
     def __init__(self, engine: Any = None, *, sqlite_path: Optional[str] = None, token_ttl_seconds: int = 8 * 3600):
         self.token_ttl_seconds = max(300, int(token_ttl_seconds))
+        self.max_login_failures = max(3, int(os.getenv("NASEER_LOGIN_MAX_FAILURES", "8")))
+        self.login_window_seconds = max(30, int(os.getenv("NASEER_LOGIN_WINDOW_SEC", "300")))
+        self._login_lock = threading.Lock()
+        self._login_failures: Dict[Tuple[str, str], List[float]] = {}
         # Process-scoped ephemeral signing key when NASEER_JWT_SECRET is unset (never hardcoded or persisted)
         self._ephemeral_secret = secrets.token_bytes(32)
         self._use_sqlalchemy = HAS_SQLALCHEMY and engine is not None and not isinstance(engine, (str, Path))
@@ -256,6 +270,14 @@ class EnterpriseSecurityService:
                     entry_hash TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS cae_revoked_tokens (
+                    jti TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    revoked_before INTEGER NOT NULL DEFAULT 0,
+                    expires_at INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_cae_revoked_user ON cae_revoked_tokens (user_id);
                 """
             )
 
@@ -329,15 +351,18 @@ class EnterpriseSecurityService:
         }
 
     def create_access_token(self, user_dict: Dict[str, Any]) -> str:
-        now = int(time.time())
+        now_us = int(time.time() * 1_000_000)
+        now = now_us // 1_000_000
         header = {"alg": "HS256", "typ": "JWT"}
         payload = {
+            "jti": uuid.uuid4().hex,
             "sub": user_dict["id"],
             "email": user_dict["email"],
             "full_name": user_dict["full_name"],
             "role": user_dict["role"],
             "workspace_id": user_dict["workspace_id"],
             "iat": now,
+            "iat_us": now_us,
             "exp": now + self.token_ttl_seconds,
         }
         header_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
@@ -345,6 +370,92 @@ class EnterpriseSecurityService:
         signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
         signature = hmac.new(self._signing_key(), signing_input, hashlib.sha256).digest()
         return f"{header_b64}.{payload_b64}.{_b64url_encode(signature)}"
+
+    def _store_revocation(self, jti: str, user_id: str, *, revoked_before: int = 0, expires_at: int = 0) -> None:
+        now = _utcnow()
+        if self._use_sqlalchemy:
+            with self.SessionLocal() as session:
+                existing = session.get(RevokedToken, jti)
+                if existing is not None:
+                    existing.revoked_before = max(int(existing.revoked_before or 0), int(revoked_before))
+                    existing.expires_at = max(int(existing.expires_at or 0), int(expires_at))
+                    existing.created_at = now
+                else:
+                    session.add(
+                        RevokedToken(
+                            jti=jti[:128],
+                            user_id=user_id[:64],
+                            revoked_before=int(revoked_before),
+                            expires_at=int(expires_at),
+                            created_at=now,
+                        )
+                    )
+                session.commit()
+            return
+        with self._sqlite_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO cae_revoked_tokens (jti, user_id, revoked_before, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(jti) DO UPDATE SET
+                    revoked_before = MAX(revoked_before, excluded.revoked_before),
+                    expires_at = MAX(expires_at, excluded.expires_at),
+                    created_at = excluded.created_at
+                """,
+                (jti[:128], user_id[:64], int(revoked_before), int(expires_at), now.isoformat()),
+            )
+
+    def _revoke_all_user_tokens(self, user_id: str) -> None:
+        cutoff_us = int(time.time() * 1_000_000)
+        self._store_revocation(
+            f"user_cutoff:{user_id}",
+            user_id,
+            revoked_before=cutoff_us,
+            expires_at=int(time.time()) + self.token_ttl_seconds + 86400,
+        )
+
+    def _is_token_revoked(self, jti: str, user_id: str, iat_us: int) -> bool:
+        cutoff_key = f"user_cutoff:{user_id}"
+        if self._use_sqlalchemy:
+            with self.SessionLocal() as session:
+                if jti and session.get(RevokedToken, jti) is not None:
+                    return True
+                cutoff = session.get(RevokedToken, cutoff_key)
+                if cutoff is not None and iat_us <= int(cutoff.revoked_before or 0):
+                    return True
+            return False
+        with self._sqlite_conn() as conn:
+            if jti:
+                hit = conn.execute("SELECT 1 FROM cae_revoked_tokens WHERE jti = ?", (jti,)).fetchone()
+                if hit is not None:
+                    return True
+            cutoff_row = conn.execute(
+                "SELECT revoked_before FROM cae_revoked_tokens WHERE jti = ?",
+                (cutoff_key,),
+            ).fetchone()
+            if cutoff_row is not None and iat_us <= int(cutoff_row["revoked_before"] or 0):
+                return True
+        return False
+
+    def _decode_and_verify_payload(self, token: str) -> Dict[str, Any]:
+        if not token or token.count(".") != 2:
+            raise SecurityError(401, "Invalid bearer token format.")
+        header_b64, payload_b64, sig_b64 = token.split(".")
+        try:
+            header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
+            if header.get("alg") != "HS256":
+                raise SecurityError(401, "Unsupported token signing algorithm.")
+            signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+            expected_sig = hmac.new(self._signing_key(), signing_input, hashlib.sha256).digest()
+            provided_sig = _b64url_decode(sig_b64)
+            if not hmac.compare_digest(expected_sig, provided_sig):
+                raise SecurityError(401, "Token signature verification failed.")
+            payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        except SecurityError:
+            raise
+        except Exception:
+            raise SecurityError(401, "Malformed authentication token.")
+        return payload
 
     def _get_active_user_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
         if self._use_sqlalchemy:
@@ -379,29 +490,19 @@ class EnterpriseSecurityService:
             )
 
     def verify_access_token(self, token: str) -> Dict[str, Any]:
-        if not token or token.count(".") != 2:
-            raise SecurityError(401, "Invalid bearer token format.")
-        header_b64, payload_b64, sig_b64 = token.split(".")
-        try:
-            header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
-            if header.get("alg") != "HS256":
-                raise SecurityError(401, "Unsupported token signing algorithm.")
-            signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
-            expected_sig = hmac.new(self._signing_key(), signing_input, hashlib.sha256).digest()
-            provided_sig = _b64url_decode(sig_b64)
-            if not hmac.compare_digest(expected_sig, provided_sig):
-                raise SecurityError(401, "Token signature verification failed.")
-            payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
-        except SecurityError:
-            raise
-        except Exception:
-            raise SecurityError(401, "Malformed authentication token.")
+        payload = self._decode_and_verify_payload(token)
 
         exp = int(payload.get("exp") or 0)
         if exp <= int(time.time()):
             raise SecurityError(401, "Authentication token has expired.")
 
-        user = self._get_active_user_by_id(str(payload.get("sub") or ""))
+        user_id = str(payload.get("sub") or "")
+        jti = str(payload.get("jti") or "")
+        iat_us = int(payload.get("iat_us") or (int(payload.get("iat") or 0) * 1_000_000))
+        if self._is_token_revoked(jti, user_id, iat_us):
+            raise SecurityError(401, "Authentication token has been revoked. Please sign in again.")
+
+        user = self._get_active_user_by_id(user_id)
         if user is None:
             raise SecurityError(401, "User account is inactive or no longer exists.")
         return {
@@ -410,8 +511,43 @@ class EnterpriseSecurityService:
             "full_name": user["full_name"],
             "role": user["role"],
             "workspace_id": user["workspace_id"],
+            "jti": jti,
             "authenticated": True,
         }
+
+    def revoke_token(
+        self,
+        authorization_header: Optional[str],
+        *,
+        ip_address: str = "local",
+    ) -> Dict[str, Any]:
+        token = None
+        if authorization_header and authorization_header.lower().startswith("bearer "):
+            token = authorization_header[7:].strip()
+        if not token:
+            return {"revoked": False, "detail": "No bearer token supplied."}
+        payload = self._decode_and_verify_payload(token)
+        jti = str(payload.get("jti") or "")
+        user_id = str(payload.get("sub") or "unknown")
+        exp = int(payload.get("exp") or (int(time.time()) + self.token_ttl_seconds))
+        email = str(payload.get("email") or "unknown")
+        role = str(payload.get("role") or "viewer")
+        ws_id = str(payload.get("workspace_id") or "ws-default")
+        if jti:
+            self._store_revocation(jti, user_id, revoked_before=0, expires_at=exp)
+        else:
+            self._revoke_all_user_tokens(user_id)
+        self.record_audit(
+            actor_email=email,
+            actor_role=role,
+            workspace_id=ws_id,
+            action="auth.logout",
+            resource=f"user:{user_id}",
+            status="allowed",
+            detail={"jti": jti or "legacy_cutoff"},
+            ip_address=ip_address,
+        )
+        return {"revoked": True, "jti": jti, "user_id": user_id}
 
     def bootstrap_admin(
         self,
@@ -519,8 +655,50 @@ class EnterpriseSecurityService:
         )
         return user_dict, token
 
+    def _check_login_rate_limit(self, ip_address: str, normalized_email: str) -> None:
+        key = ((ip_address or "local").strip(), normalized_email or "anonymous")
+        now = time.monotonic()
+        cutoff = now - self.login_window_seconds
+        with self._login_lock:
+            attempts = [ts for ts in self._login_failures.get(key, []) if ts > cutoff]
+            if attempts:
+                self._login_failures[key] = attempts
+            else:
+                self._login_failures.pop(key, None)
+            if len(attempts) >= self.max_login_failures:
+                retry_after = max(1, int(attempts[0] + self.login_window_seconds - now))
+                self.record_audit(
+                    actor_email=normalized_email or "anonymous",
+                    actor_role="anonymous",
+                    workspace_id="ws-default",
+                    action="auth.rate_limited",
+                    resource="session",
+                    status="denied",
+                    detail={"attempts": len(attempts), "retry_after_sec": retry_after},
+                    ip_address=ip_address,
+                )
+                raise SecurityError(
+                    429,
+                    f"Too many failed login attempts. Please wait {retry_after}s before retrying.",
+                )
+
+    def _record_login_failure(self, ip_address: str, normalized_email: str) -> None:
+        key = ((ip_address or "local").strip(), normalized_email or "anonymous")
+        now = time.monotonic()
+        cutoff = now - self.login_window_seconds
+        with self._login_lock:
+            attempts = [ts for ts in self._login_failures.get(key, []) if ts > cutoff]
+            attempts.append(now)
+            self._login_failures[key] = attempts
+
+    def _clear_login_failures(self, ip_address: str, normalized_email: str) -> None:
+        key = ((ip_address or "local").strip(), normalized_email or "anonymous")
+        with self._login_lock:
+            self._login_failures.pop(key, None)
+
     def authenticate(self, email: str, password: str, ip_address: str = "local") -> Tuple[Dict[str, Any], str]:
         normalized_email = (email or "").strip().lower()
+        self._check_login_rate_limit(ip_address, normalized_email)
         found_user: Optional[Dict[str, Any]] = None
         stored_hash = ""
         is_active = False
@@ -560,6 +738,7 @@ class EnterpriseSecurityService:
                     )
 
         if found_user is None or not is_active or not verify_password(password or "", stored_hash):
+            self._record_login_failure(ip_address, normalized_email)
             self.record_audit(
                 actor_email=normalized_email or "anonymous",
                 actor_role="anonymous",
@@ -572,6 +751,7 @@ class EnterpriseSecurityService:
             )
             raise SecurityError(401, "Invalid email or password.")
 
+        self._clear_login_failures(ip_address, normalized_email)
         token = self.create_access_token(found_user)
         self.record_audit(
             actor_email=found_user["email"],
@@ -813,6 +993,179 @@ class EnterpriseSecurityService:
             ip_address=ip_address,
         )
         return user_dict
+
+    def set_user_active(
+        self,
+        *,
+        user_id: str,
+        is_active: bool,
+        actor: Dict[str, Any],
+        ip_address: str = "local",
+    ) -> Dict[str, Any]:
+        if actor.get("sub") == user_id and not is_active:
+            raise SecurityError(400, "Administrators cannot deactivate their own active account.")
+
+        if self._use_sqlalchemy:
+            with self.SessionLocal() as session:
+                user = session.get(User, user_id)
+                if user is None:
+                    raise SecurityError(404, "User not found.")
+                user.is_active = bool(is_active)
+                session.commit()
+                user_dict = _serialize_user_dict(
+                    user_id=user.id,
+                    email=user.email,
+                    full_name=user.full_name,
+                    role=user.role,
+                    workspace_id=user.workspace_id,
+                    is_active=user.is_active,
+                    created_at=user.created_at,
+                )
+        else:
+            with self._sqlite_conn() as conn:
+                row = conn.execute(
+                    "SELECT id, email, full_name, role, workspace_id, is_active, created_at FROM cae_users WHERE id = ?",
+                    (user_id,),
+                ).fetchone()
+                if row is None:
+                    raise SecurityError(404, "User not found.")
+                conn.execute(
+                    "UPDATE cae_users SET is_active = ? WHERE id = ?",
+                    (1 if is_active else 0, user_id),
+                )
+                user_dict = _serialize_user_dict(
+                    user_id=row["id"],
+                    email=row["email"],
+                    full_name=row["full_name"],
+                    role=row["role"],
+                    workspace_id=row["workspace_id"],
+                    is_active=bool(is_active),
+                    created_at=row["created_at"],
+                )
+
+        if not is_active:
+            self._revoke_all_user_tokens(user_id)
+
+        self.record_audit(
+            actor_email=actor.get("email", "local-workstation"),
+            actor_role=actor.get("role", "admin"),
+            workspace_id=user_dict["workspace_id"],
+            action="rbac.set_user_active",
+            resource=f"user:{user_dict['email']}",
+            status="allowed",
+            detail={"is_active": bool(is_active)},
+            ip_address=ip_address,
+        )
+        return user_dict
+
+    def admin_reset_password(
+        self,
+        *,
+        user_id: str,
+        new_password: str,
+        actor: Dict[str, Any],
+        ip_address: str = "local",
+    ) -> Dict[str, Any]:
+        if actor.get("role") != "admin":
+            raise SecurityError(403, "Administrator privileges are required to reset a user password.")
+        try:
+            new_hash = hash_password(new_password)
+        except ValueError as exc:
+            raise SecurityError(422, str(exc)) from exc
+
+        actor_ws = str(actor.get("workspace_id") or "ws-default")
+        if self._use_sqlalchemy:
+            with self.SessionLocal() as session:
+                user = session.get(User, user_id)
+                if user is None or user.workspace_id != actor_ws:
+                    raise SecurityError(404, "User not found in your workspace.")
+                user.password_hash = new_hash
+                session.commit()
+                email = user.email
+                ws_id = user.workspace_id
+        else:
+            with self._sqlite_conn() as conn:
+                row = conn.execute(
+                    "SELECT id, email, workspace_id FROM cae_users WHERE id = ?",
+                    (user_id,),
+                ).fetchone()
+                if row is None or str(row["workspace_id"]) != actor_ws:
+                    raise SecurityError(404, "User not found in your workspace.")
+                conn.execute("UPDATE cae_users SET password_hash = ? WHERE id = ?", (new_hash, user_id))
+                email = row["email"]
+                ws_id = row["workspace_id"]
+
+        self._revoke_all_user_tokens(user_id)
+        self.record_audit(
+            actor_email=actor.get("email", "local-workstation"),
+            actor_role=actor.get("role", "admin"),
+            workspace_id=ws_id,
+            action="rbac.admin_reset_password",
+            resource=f"user:{email}",
+            status="allowed",
+            detail={"target_user_id": user_id, "tokens_revoked": True},
+            ip_address=ip_address,
+        )
+        return {
+            "user_id": user_id,
+            "email": email,
+            "workspace_id": ws_id,
+            "password_reset": True,
+            "tokens_revoked": True,
+        }
+
+    def change_password(
+        self,
+        *,
+        actor: Dict[str, Any],
+        current_password: str,
+        new_password: str,
+        ip_address: str = "local",
+    ) -> Dict[str, Any]:
+        if not actor.get("authenticated") or not actor.get("sub"):
+            raise SecurityError(401, "An authenticated user session is required to change password.")
+        try:
+            new_hash = hash_password(new_password)
+        except ValueError as exc:
+            raise SecurityError(422, str(exc)) from exc
+
+        user_id = str(actor["sub"])
+        if self._use_sqlalchemy:
+            with self.SessionLocal() as session:
+                user = session.get(User, user_id)
+                if user is None or not user.is_active:
+                    raise SecurityError(404, "Active user account not found.")
+                if not verify_password(current_password, user.password_hash):
+                    raise SecurityError(401, "Current password is incorrect.")
+                user.password_hash = new_hash
+                session.commit()
+                email = user.email
+                ws_id = user.workspace_id
+        else:
+            with self._sqlite_conn() as conn:
+                row = conn.execute(
+                    "SELECT id, email, workspace_id, password_hash, is_active FROM cae_users WHERE id = ?",
+                    (user_id,),
+                ).fetchone()
+                if row is None or not bool(row["is_active"]):
+                    raise SecurityError(404, "Active user account not found.")
+                if not verify_password(current_password, row["password_hash"]):
+                    raise SecurityError(401, "Current password is incorrect.")
+                conn.execute("UPDATE cae_users SET password_hash = ? WHERE id = ?", (new_hash, user_id))
+                email = row["email"]
+                ws_id = row["workspace_id"]
+
+        self._revoke_all_user_tokens(user_id)
+        self.record_audit(
+            actor_email=email,
+            actor_role=actor.get("role", "engineer"),
+            workspace_id=ws_id,
+            action="auth.change_password",
+            resource=f"user:{email}",
+            status="allowed",
+            ip_address=ip_address,
+        )
+        return {"email": email, "workspace_id": ws_id, "password_updated": True, "tokens_revoked": True}
 
     def resolve_actor(
         self,

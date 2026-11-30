@@ -19,6 +19,7 @@ import {
   Play,
   Download,
   RotateCcw,
+  Sparkles,
 } from 'lucide-react';
 import {
   BoundaryCondition,
@@ -46,6 +47,7 @@ import {
   isStructuralFamily,
   isThermalFamily,
 } from '../types/studio';
+import { STUDIO_I18N, StudioLocale } from '../utils/i18n';
 
 export interface PanelResults {
   physics_type?: string;
@@ -73,7 +75,7 @@ export interface MeshPreviewSummary {
   patches?: Array<{ id: string; name: string; dim?: number }>;
 }
 
-export type PanelDocument = 'overview' | 'contours' | 'mesh' | 'validation' | 'tables' | 'report';
+export type PanelDocument = 'overview' | 'contours' | 'mesh' | 'validation' | 'tables' | 'report' | 'physics_ai';
 
 export interface PropertiesPanelActions {
   importModel: () => void;
@@ -118,6 +120,7 @@ interface PropertiesPanelProps {
   lastTaskId?: string | null;
   onDownloadCaseArchive?: (taskId: string) => void;
   onResumeCheckpoint?: (taskId: string) => void;
+  locale?: StudioLocale;
 }
 
 const STEP_TITLES: Record<WorkflowStep, string> = {
@@ -293,7 +296,18 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   lastTaskId = null,
   onDownloadCaseArchive,
   onResumeCheckpoint,
+  locale = 'en',
 }) => {
+  const t = STUDIO_I18N[locale];
+  const localizedStepTitles: Record<WorkflowStep, string> = {
+    geometry: t.stepGeometry,
+    mesh: t.stepMesh,
+    physics: t.stepPhysics,
+    boundaries: t.stepBoundaries,
+    contacts: t.stepContacts,
+    solution: t.stepSolution,
+    post: t.stepPost,
+  };
   const [enclosureUpstream, setEnclosureUpstream] = useState<string>('3.0');
   const [enclosureDownstream, setEnclosureDownstream] = useState<string>('6.0');
   const [enclosureLateral, setEnclosureLateral] = useState<string>('2.5');
@@ -323,7 +337,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     : CFD_BOUNDARY_SUBTYPES;
 
   const domainAndModelSection = project ? (
-    <Section key="domain-setup" title="Domain & Model Selection">
+    <Section key="domain-setup" title={t.domainModelSelection}>
       {missingInputs.length > 0 && (
         <div className="rounded border border-amber-500/30 bg-amber-500/10 p-2 text-[10.5px] leading-snug text-amber-200">
           <div className="flex items-center gap-1 font-semibold text-amber-300">
@@ -1629,23 +1643,24 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
             </div>
           </Section>
         )}
-        <Section title="Result Views">
+        <Section title={t.resultViews}>
           {onDownloadCaseArchive && (
             <ActionButton
               accent
               disabled={!lastTaskId}
               icon={<Download className="h-3.5 w-3.5" />}
-              label={lastTaskId ? 'Download Solver Deck & VTK (.zip)' : 'Solver Deck (.zip requires Celery job)'}
+              label={lastTaskId ? t.solverZip : 'Solver Deck (.zip requires Celery job)'}
               onClick={() => {
                 if (lastTaskId) onDownloadCaseArchive(lastTaskId);
               }}
             />
           )}
-          <ActionButton icon={<Palette className="h-3.5 w-3.5" />} label="Contours & Vectors" onClick={() => actions.openDocument('contours')} />
-          <ActionButton icon={<ShieldCheck className="h-3.5 w-3.5" />} label="Validation (ASME V&V 20)" onClick={() => actions.openDocument('validation')} />
-          <ActionButton icon={<TableIcon className="h-3.5 w-3.5" />} label="Data Tables" onClick={() => actions.openDocument('tables')} />
-          <ActionButton icon={<FileText className="h-3.5 w-3.5" />} label="Certified Report" onClick={() => actions.openDocument('report')} />
-          <ActionButton icon={<Printer className="h-3.5 w-3.5" />} label="Print Report" onClick={actions.print} />
+          <ActionButton icon={<Palette className="h-3.5 w-3.5" />} label={t.contoursVectors} onClick={() => actions.openDocument('contours')} />
+          <ActionButton icon={<Sparkles className="h-3.5 w-3.5 text-sky-400" />} label="Physics-AI Surrogate (GP + UQ)" onClick={() => actions.openDocument('physics_ai')} />
+          <ActionButton icon={<ShieldCheck className="h-3.5 w-3.5" />} label={t.validationVv20} onClick={() => actions.openDocument('validation')} />
+          <ActionButton icon={<TableIcon className="h-3.5 w-3.5" />} label={t.dataTables} onClick={() => actions.openDocument('tables')} />
+          <ActionButton icon={<FileText className="h-3.5 w-3.5" />} label={t.certifiedReport} onClick={() => actions.openDocument('report')} />
+          <ActionButton icon={<Printer className="h-3.5 w-3.5" />} label={t.printReport} onClick={actions.print} />
         </Section>
       </>
     );
@@ -1657,8 +1672,10 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
       className="flex w-76 shrink-0 flex-col border-l border-slate-800 bg-slate-900/60 print:hidden"
     >
       <div className="flex h-8 shrink-0 items-center justify-between border-b border-slate-800 px-3">
-        <span className="text-[10px] font-semibold uppercase tracking-widest text-slate-500">Properties</span>
-        <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">{STEP_TITLES[step]}</span>
+        <span className="text-[10px] font-semibold uppercase tracking-widest text-slate-500">{t.propertiesHeader}</span>
+        <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+          {localizedStepTitles[step] || STEP_TITLES[step]}
+        </span>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
         {step === 'physics' ? (

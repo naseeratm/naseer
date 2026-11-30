@@ -24,6 +24,7 @@ import {
   Globe,
   FlaskConical,
   Download,
+  Sparkles,
 } from 'lucide-react';
 import {
   ThesisProject,
@@ -59,6 +60,7 @@ import { useEnterpriseSession } from './hooks/useEnterpriseSession';
 import { useProjectWorkspace } from './hooks/useProjectWorkspace';
 import { useCadPreparation } from './hooks/useCadPreparation';
 import { useSolverExecution } from './hooks/useSolverExecution';
+import { STUDIO_I18N, StudioLocale } from './utils/i18n';
 
 // Lazy-loaded heavy 3D viewport, analytics/document tabs, and workbench modals
 const ViewportCanvas = React.lazy(() =>
@@ -116,8 +118,11 @@ const MaterialsDatabaseModal = React.lazy(() =>
 const ParametricSweepTool = React.lazy(() =>
   import('./components/ParametricSweepTool').then((m) => ({ default: m.ParametricSweepTool })),
 );
+const PhysicsAiTab = React.lazy(() =>
+  import('./components/PhysicsAiTab').then((m) => ({ default: m.PhysicsAiTab })),
+);
 
-export type TabType = 'report' | 'contours' | 'mesh' | 'validation' | 'tables' | 'overview' | 'wizard';
+export type TabType = 'report' | 'contours' | 'mesh' | 'validation' | 'tables' | 'overview' | 'wizard' | 'physics_ai';
 
 const parseNumericProperty = (raw: unknown): number | null => {
   if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
@@ -137,6 +142,7 @@ const DOCUMENT_TITLES: Record<TabType, string> = {
   validation: 'Validation (ASME V&V 20)',
   tables: 'Data Tables',
   report: 'Certified Engineering Report',
+  physics_ai: 'Physics-AI Surrogate (GP + UQ)',
 };
 
 const VIEWPORT_TITLES: Record<WorkflowStep, string> = {
@@ -151,6 +157,8 @@ const VIEWPORT_TITLES: Record<WorkflowStep, string> = {
 
 export default function App() {
   // Top-level workbench UI state
+  const [locale, setLocale] = useState<StudioLocale>('en');
+  const t = STUDIO_I18N[locale];
   const [activeTab, setActiveTab] = useState<TabType>('overview');
   const [activeStep, setActiveStep] = useState<WorkflowStep>('geometry');
   const [documentOpen, setDocumentOpen] = useState<boolean>(false);
@@ -239,21 +247,40 @@ export default function App() {
     [],
   );
 
+  // 1. Enterprise RBAC session + live Docker/Celery cluster health + Core-Hours metering
+  const session = useEnterpriseSession();
+
+  // Load workspace-scoped HPC configuration from server (fallback to browser cache if offline)
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/enterprise/workspace-config', {
+      headers: withEnterpriseAuthHeaders(),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => {
+        if (cancelled || !body?.config || typeof body.config !== 'object') return;
+        if (Object.keys(body.config).length > 0) {
+          setCloudConfig((prev) => ({ ...prev, ...body.config }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [session.workspaceId, session.workspaceVersion]);
+
   useEffect(() => {
     try {
       localStorage.setItem('workbench_cloud_config', JSON.stringify(cloudConfig));
       fetch('/api/cloud/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: withEnterpriseAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(cloudConfig),
       }).catch(() => {});
     } catch (e) {
       console.error('Error saving cloud config:', e);
     }
   }, [cloudConfig]);
-
-  // 1. Enterprise RBAC session + live Docker/Celery cluster health
-  const session = useEnterpriseSession();
 
   // 2. Server-backed multi-tenant projects, revisions, collaborator ACLs & storage quota
   const handleProjectOpened = useCallback(() => {
@@ -336,6 +363,14 @@ export default function App() {
       simulationType: defaultSimulationTypeForField(currentProject?.field),
     }));
   }, [currentProject?.id, resetCadState, resetSolverState]);
+
+  // Refresh real Core-Hours compute metering automatically after a job completes
+  const { refreshMetering } = session;
+  useEffect(() => {
+    if (solver.solverJobStatus === 'completed') {
+      refreshMetering().catch(() => {});
+    }
+  }, [solver.solverJobStatus, refreshMetering]);
 
   // Apply wizard nanofluid / flow regime case to active project & solver inputs
   const handleApplyWizardCaseToProject = (row: SweepCaseRow) => {
@@ -684,6 +719,12 @@ export default function App() {
         icon: <Sliders className="h-3.5 w-3.5" />,
         onClick: () => setIsParametricSweepOpen(true),
       },
+      {
+        id: 'physics_ai_setup',
+        label: 'Physics-AI Surrogate',
+        icon: <Sparkles className="h-3.5 w-3.5 text-sky-400" />,
+        onClick: () => openDocument('physics_ai'),
+      },
     ],
     boundaries: [],
     contacts: [
@@ -727,108 +768,129 @@ export default function App() {
         icon: <FileText className="h-3.5 w-3.5" />,
         onClick: () => openDocument('report'),
       },
+      {
+        id: 'physics_ai',
+        label: 'Physics-AI Surrogate',
+        icon: <Sparkles className="h-3.5 w-3.5 text-sky-400" />,
+        onClick: () => openDocument('physics_ai'),
+      },
     ],
   };
+
+  const isViewer = session.isReadOnlyViewer;
 
   const menuGroups: HeaderMenuGroup[] = [
     {
       id: 'project',
-      label: 'Project',
+      label: t.menuProject,
       items: [
         {
           id: 'new',
-          label: 'New Project…',
+          label: t.newProject,
           icon: <PlusCircle className="h-3.5 w-3.5" />,
           onClick: () => setIsNewProjectModalOpen(true),
-          title: 'إنشاء مشروع هندسي جديد ومخصص من الصفر',
+          disabled: isViewer,
+          title: isViewer ? 'Read-Only Viewer role cannot create projects' : 'Create a new engineering CAE simulation project',
         },
         {
           id: 'library',
-          label: 'Projects Library',
+          label: t.projectsLibrary,
           icon: <FolderOpen className="h-3.5 w-3.5 text-sky-400" />,
           onClick: () => setIsProjectsLibraryOpen(true),
-          title: 'فتح مكتبة المشاريع الهندسية المحفوظة',
+          title: 'Open multi-tenant workspace projects, revisions & collaborator access',
         },
         {
           id: 'import',
-          label: 'Import Files…',
+          label: t.importFiles,
           icon: <Upload className="h-3.5 w-3.5" />,
           onClick: () => setIsUploadModalOpen(true),
-          title: 'استيراد ورفع ملفات CAD أو شبيكة Mesh أو ملفات الحالات',
+          disabled: isViewer,
+          title: isViewer ? 'Read-Only Viewer role cannot import files' : 'Import CAD geometry (.step/.stl/.iges), mesh, or solver deck',
         },
         {
           id: 'save',
-          label: 'Save to Library',
+          label: t.saveToLibrary,
           icon: <Save className="h-3.5 w-3.5" />,
           onClick: workspace.handleSaveCurrentProject,
-          disabled: !hasProject,
-          title: hasProject
-            ? 'حفظ التعديلات في مكتبة المشاريع'
-            : 'يتطلب فتح أو إنشاء مشروع أولاً ليتم حفظه',
+          disabled: !hasProject || isViewer,
+          title: isViewer
+            ? 'Read-Only Viewer role cannot save revisions'
+            : hasProject
+              ? 'Save immutable snapshot revision to workspace server'
+              : 'Open or create a project first',
         },
         {
           id: 'workflow',
-          label: 'Workflow Guide (دورة العمل)',
+          label: t.workflowGuide,
           icon: <Layers className="h-3.5 w-3.5 text-sky-400" />,
           onClick: () => setCurrentProject(null),
-          title: 'عرض الصفحة التعليمية لدورة حياة المشروع وترتيب استخدام الأزرار',
+          title: 'Return to workspace dashboard & guided CAE workflow',
         },
         {
           id: 'close',
-          label: 'Close Project',
+          label: t.closeProject,
           icon: <RotateCcw className="h-3.5 w-3.5" />,
           onClick: () => setCurrentProject(null),
           disabled: !hasProject,
-          title: hasProject
-            ? 'إغلاق المشروع الحالي والرجوع لصفحة العمل الرئيسية'
-            : 'لا يوجد مشروع مفتوح حالياً لإغلاقه',
+          title: hasProject ? 'Close active project and return home' : 'No active project open',
         },
       ],
     },
     {
       id: 'tools',
-      label: 'Tools',
+      label: t.menuTools,
       items: [
         {
           id: 'wizard',
-          label: 'Duct & Nanofluid Wizard',
+          label: t.ductWizard,
           icon: <FlaskConical className="h-3.5 w-3.5 text-emerald-400" />,
           onClick: () => openDocument('wizard'),
-          disabled: !hasProject,
-          title: 'معالج قنوات التبريد والموائع النانوية والدراسة البارامترية',
+          disabled: !hasProject || isViewer,
+          title: 'Internal duct, heat-exchanger & nanofluid parametric setup wizard',
         },
         {
           id: 'mesh',
-          label: 'Mesh Generator',
+          label: t.meshGenerator,
           icon: <Grid3X3 className="h-3.5 w-3.5" />,
           onClick: () => setIsMeshGeneratorOpen(true),
-          title: 'مولد الشبيكات وتدقيق جودة التعامد',
+          disabled: isViewer,
+          title: 'Gmsh tetrahedral/hexahedral mesh generator & checkMesh quality verifier',
         },
         {
           id: 'materials',
-          label: 'Materials Database',
+          label: t.materialsDb,
           icon: <Database className="h-3.5 w-3.5" />,
           onClick: () => setIsMaterialsModalOpen(true),
           disabled: !hasProject,
           title: hasProject
-            ? 'فتح مكتبة المواد المعيارية'
-            : 'يتطلب فتح أو اختيار مشروع لتخصيص خواص المواد',
+            ? 'Open ASME/ANSYS standard & workspace custom materials database'
+            : 'Open a project to inspect or assign materials',
         },
         {
           id: 'sweep',
-          label: 'Parametric Sweep',
+          label: t.parametricSweep,
           icon: <Sliders className="h-3.5 w-3.5" />,
           onClick: () => setIsParametricSweepOpen(true),
+          disabled: !hasProject || isViewer,
+          title: hasProject
+            ? 'Design of Experiments (DOE) multi-case parametric sweep'
+            : 'Open a project to run a parametric sweep',
+        },
+        {
+          id: 'physics-ai',
+          label: 'Physics-AI Surrogate (GP + UQ)',
+          icon: <Sparkles className="h-3.5 w-3.5 text-sky-400" />,
+          onClick: () => openDocument('physics_ai'),
           disabled: !hasProject,
           title: hasProject
-            ? 'مسح المتغيرات وحساب سطوح الاستجابة'
-            : 'يتطلب فتح مشروع لتحديد متغيرات المسح',
+            ? 'Train exact Gaussian Process / Kriging surrogates from real workspace runs with UQ & Docker verification'
+            : 'Open a project to launch Physics-AI Surrogate Studio',
         },
       ],
     },
     {
       id: 'export',
-      label: 'Export',
+      label: t.menuExport,
       items: [
         {
           id: 'plan-md',
@@ -836,89 +898,87 @@ export default function App() {
           icon: <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />,
           onClick: handleDownloadImplementationChecklist,
           disabled: false,
-          title:
-            'تنزيل ملف خطة التطوير المنفذة وقائمة التشييك الشاملة (IMPLEMENTATION_PLAN_AND_VERIFICATION_CHECKLIST.md)',
+          title: 'Download platform engineering verification checklist (.md)',
         },
         {
           id: 'solver-zip',
-          label: 'Solver Deck & VTK (.zip)',
+          label: t.solverZip,
           icon: <Download className="h-3.5 w-3.5 text-sky-400" />,
           onClick: () => activeSolverTaskId && handleDownloadSolverCase(activeSolverTaskId),
           disabled: !activeSolverTaskId,
           title: activeSolverTaskId
-            ? 'تصدير حزمة ملفات المحلل الحقيقية (OpenFOAM / CalculiX / Elmer / VTK / solver.log) بصيغة ZIP'
-            : 'يتطلب تنفيذ محاكاة عبر Celery لتصدير مجلد الحالة الفعلي',
+            ? 'Download real solver case deck (OpenFOAM / CalculiX / Elmer / VTK / solver.log) as ZIP'
+            : 'Run a solver job first to export its real case archive',
         },
         {
           id: 'word',
-          label: 'Word Document',
+          label: t.exportWord,
           icon: <FileText className="h-3.5 w-3.5" />,
           onClick: () => runExport('word'),
           disabled: !hasCompletedRun,
           title: hasCompletedRun
-            ? 'تصدير أطروحة Word كاملة بالرسوم والكونتورات'
-            : 'يتطلب تنفيذ المحاكاة أو اختيار دراسة مكتملة الحل من المكتبة لتوليد التقرير',
+            ? 'Export certified B2B engineering simulation report (.doc) with tables & contours'
+            : 'Requires a completed simulation run',
         },
         {
           id: 'html',
-          label: 'Report HTML',
+          label: t.exportHtml,
           icon: <Globe className="h-3.5 w-3.5" />,
           onClick: () => runExport('html'),
           disabled: !hasCompletedRun,
           title: hasCompletedRun
-            ? 'تصدير ورقة بحثية لمجلة عالمية (Journal HTML)'
-            : 'يتطلب تنفيذ المحاكاة أو اختيار دراسة مكتملة الحل',
+            ? 'Export standalone ASME V&V 20 design verification report (HTML)'
+            : 'Requires a completed simulation run',
         },
         {
           id: 'latex',
-          label: 'LaTeX',
+          label: t.exportLatex,
           icon: <FileCode className="h-3.5 w-3.5" />,
           onClick: () => runExport('latex'),
           disabled: !hasCompletedRun,
           title: hasCompletedRun
-            ? 'تصدير شفرة LaTeX للأطروحة'
-            : 'يتطلب تنفيذ المحاكاة أو اختيار دراسة مكتملة الحل',
+            ? 'Export structured technical LaTeX report (.tex)'
+            : 'Requires a completed simulation run',
         },
         {
           id: 'csv',
-          label: 'CSV Data',
+          label: t.exportCsv,
           icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
           onClick: () => runExport('csv'),
           disabled: !hasCompletedRun,
           title: hasCompletedRun
-            ? 'تصدير مصفوفات البيانات والنتائج (.csv)'
-            : 'يتطلب توفر نتائج محاكاة لتصدير البيانات',
+            ? 'Export raw simulation matrices & validation tables (.csv)'
+            : 'Requires completed simulation results',
         },
         {
           id: 'print',
-          label: 'Print Report',
+          label: t.printReport,
           icon: <Printer className="h-3.5 w-3.5" />,
           onClick: handlePrint,
           disabled: !hasCompletedRun,
           title: hasCompletedRun
-            ? 'طباعة التقرير الهندسي الشامل'
-            : 'يتطلب توفر نتائج المحاكاة لطباعة التقرير',
+            ? 'Print certified engineering verification report'
+            : 'Requires completed simulation results',
         },
       ],
     },
     {
       id: 'settings',
-      label: 'Infrastructure',
+      label: t.menuInfrastructure,
       items: [
         {
           id: 'cloud',
-          label: 'HPC Cluster & Multi-Worker Gateway',
+          label: t.hpcCluster,
           icon: <Cloud className="h-3.5 w-3.5" />,
           onClick: () => setIsCloudModalOpen(true),
-          title: 'إدارة عنقود الحوسبة المتوازية وخوادم Docker / HPC',
+          title: 'Configure workspace MPI/OpenMP cluster, workers & server-synced HPC settings',
         },
         {
           id: 'enterprise',
-          label: 'Enterprise Security, S3 & K8s',
+          label: t.enterpriseConsole,
           icon: <ShieldCheck className="h-3.5 w-3.5 text-sky-400" />,
           onClick: () => setIsEnterpriseModalOpen(true),
-          title:
-            'مصادقة فرق العمل (RBAC) وتخزين S3/MinIO وحزم Kubernetes وSlurm وسجل التدقيق',
+          title: 'Multi-tenant RBAC, Core-Hours metering, storage quotas, global job queue, S3 & K8s',
         },
       ],
     },
@@ -935,13 +995,15 @@ export default function App() {
         projectTitle={currentProject?.title}
         status={solver.solverJobStatus}
         progress={solver.solverProgress}
-        canRun={hasProject && missingInputs.length === 0}
+        canRun={hasProject && missingInputs.length === 0 && !isViewer}
         runDisabledReason={
-          !hasProject
-            ? 'Open or create a project to run a simulation'
-            : missingInputs.length > 0
-              ? `Missing required inputs: ${missingInputs.join(', ')}`
-              : undefined
+          isViewer
+            ? 'Viewer role is read-only. Ask a workspace admin for Engineer access to run simulations.'
+            : !hasProject
+              ? 'Open or create a project to run a simulation'
+              : missingInputs.length > 0
+                ? `Missing required inputs: ${missingInputs.join(', ')}`
+                : undefined
         }
         engineLabel={
           session.clusterHealth.dockerOnline
@@ -955,6 +1017,17 @@ export default function App() {
         onCancel={solver.cancelSimulation}
         onHome={() => setCurrentProject(null)}
         onOpenClusterMonitor={() => setIsCloudModalOpen(true)}
+        currentUser={session.currentUser}
+        workspaceId={session.workspaceId}
+        isReadOnlyViewer={isViewer}
+        computeMetering={session.computeMetering}
+        onOpenEnterprise={() => setIsEnterpriseModalOpen(true)}
+        onSignOut={() => {
+          session.signOut();
+          notify('Signed out of enterprise RBAC session.', 2500);
+        }}
+        locale={locale}
+        onToggleLocale={() => setLocale((prev) => (prev === 'en' ? 'ar' : 'en'))}
       />
 
       <div className="print-reset flex min-h-0 flex-1">
@@ -974,6 +1047,7 @@ export default function App() {
           onSelectBoundary={setSelectedBoundaryIndex}
           actions={stepActions}
           onSelectStep={selectStep}
+          locale={locale}
         />
 
         <main className="print-reset flex min-w-0 flex-1 flex-col">
@@ -1158,6 +1232,17 @@ export default function App() {
                                       }
                                     />
                                   )}
+
+                                  {activeTab === 'physics_ai' && (
+                                    <div dir="ltr">
+                                      <PhysicsAiTab
+                                        project={currentProject}
+                                        readOnly={isViewer}
+                                        onOpenParametricSweep={() => setIsParametricSweepOpen(true)}
+                                        onNotify={notify}
+                                      />
+                                    </div>
+                                  )}
                                 </Suspense>
                               </ErrorBoundary>
                             </div>
@@ -1199,7 +1284,7 @@ export default function App() {
           step={activeStep}
           project={currentProject}
           inputs={simulationInputs}
-          inputsLocked={solver.isSolverRunning}
+          inputsLocked={solver.isSolverRunning || isViewer}
           results={solver.results}
           onInputsChange={(patch) => setSimulationInputs((previous) => ({ ...previous, ...patch }))}
           selectedBoundaryIndex={selectedBoundaryIndex}
@@ -1225,6 +1310,7 @@ export default function App() {
           lastTaskId={activeSolverTaskId}
           onDownloadCaseArchive={handleDownloadSolverCase}
           onResumeCheckpoint={solver.handleResumeCheckpoint}
+          locale={locale}
           actions={{
             importModel: () => setIsUploadModalOpen(true),
             openMeshGenerator: () => setIsMeshGeneratorOpen(true),
@@ -1271,8 +1357,15 @@ export default function App() {
                     parallelCores: String(newConfig.parallelCores),
                   }));
                 }
+                if (!isViewer) {
+                  fetch('/api/enterprise/workspace-config', {
+                    method: 'PUT',
+                    headers: withEnterpriseAuthHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify(newConfig),
+                  }).catch(() => {});
+                }
                 notify(
-                  `تم حفظ إعدادات العنقود ومزامنة الأنوية المتوازية (${newConfig.parallelCores} Cores) بنجاح`,
+                  `Saved workspace HPC configuration (${newConfig.parallelCores} Cores) and synced with server.`,
                   3000,
                 );
               }}
@@ -1347,6 +1440,7 @@ export default function App() {
               onInviteCollaborator={workspace.handleInviteProjectCollaborator}
               onRemoveCollaborator={workspace.handleRemoveProjectCollaborator}
               onOpenVVCertification={() => setIsAuditModalOpen(true)}
+              locale={locale}
             />
           </Suspense>
         </ErrorBoundary>
@@ -1397,6 +1491,7 @@ export default function App() {
               onClose={() => setIsMaterialsModalOpen(false)}
               onSelectMaterial={handleSelectMaterialFromDatabase}
               currentMaterialName={currentProject?.material?.name}
+              readOnly={isViewer}
             />
           </Suspense>
         </ErrorBoundary>
@@ -1450,6 +1545,10 @@ export default function App() {
               authToken={session.enterpriseAuthToken}
               onAuthTokenChange={session.setEnterpriseAuthToken}
               lastTaskId={activeSolverTaskId}
+              onMeteringUpdated={() => {
+                session.refreshMetering().catch(() => {});
+              }}
+              locale={locale}
             />
           </Suspense>
         </ErrorBoundary>

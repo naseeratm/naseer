@@ -11,7 +11,22 @@ export interface BoundaryCondition {
   status?: 'Defined' | 'Incomplete';
 }
 
+export interface MaterialTemperaturePoint {
+  tempK: number;
+  k?: number;
+  cp?: number;
+  mu?: number;
+  rho?: number;
+}
+
+export interface MaterialStressStrainPoint {
+  strain: number;
+  stressMpa: number;
+}
+
 export interface MaterialProperties {
+  id?: string;
+  isCustom?: boolean;
   name: string;
   phaseOrType: 'Fluid' | 'Solid' | 'Gas' | 'Composite';
   density: string; // e.g. "998.2 kg/m³" or "7850 kg/m³"
@@ -21,6 +36,8 @@ export interface MaterialProperties {
   elasticModulus?: string; // e.g. "200 GPa"
   poissonRatio?: string; // e.g. "0.3"
   yieldStrength?: string; // e.g. "250 MPa"
+  temperatureCurve?: MaterialTemperaturePoint[];
+  stressStrainCurve?: MaterialStressStrainPoint[];
 }
 
 export interface SolverSettings {

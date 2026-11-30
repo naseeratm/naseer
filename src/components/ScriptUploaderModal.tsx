@@ -460,7 +460,7 @@ export function ScriptUploaderModal({
               <div className="flex items-center gap-2">
                 <FileText className="w-4 h-4 text-sky-400" />
                 <span className="text-xs font-semibold text-slate-300">
-                  هل تفضل لصق نص مستند وورد / الأطروحة مباشرة؟
+                  هل تفضل لصق نص المواصفات الهندسية أو شروط التشغيل مباشرة؟
                 </span>
               </div>
               <button
@@ -482,11 +482,11 @@ export function ScriptUploaderModal({
                       value={pastedDocTitle}
                       onChange={(e) => setPastedDocTitle(e.target.value)}
                       className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-sky-300 focus:outline-none"
-                      placeholder="thesis_specs.docx"
+                      placeholder="design_specifications.docx"
                     />
                   </div>
                   <span className="text-[11px] text-slate-400">
-                    انسخ محتوى ملف الوورد (Ctrl+A ثم Ctrl+C) والصقه هنا مباشرة
+                    انسخ محتوى مستند المواصفات (Ctrl+A ثم Ctrl+C) والصقه هنا مباشرة
                   </span>
                 </div>
 
@@ -494,7 +494,7 @@ export function ScriptUploaderModal({
                   rows={5}
                   value={pastedDocText}
                   onChange={(e) => setPastedDocText(e.target.value)}
-                  placeholder="الصق نصوص ومواصفات الأطروحة أو الشروط الحدية هنا..."
+                  placeholder="الصق المواصفات الهندسية أو الشروط الحدية ومعاملات التشغيل هنا..."
                   className="w-full p-3 rounded-xl bg-slate-900 border border-slate-800 font-sans text-xs text-slate-200 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none leading-relaxed resize-y"
                 />
 

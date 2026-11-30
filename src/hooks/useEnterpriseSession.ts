@@ -57,6 +57,34 @@ export interface UseEnterpriseSessionOptions {
   onWorkspaceChange?: (workspaceId: string, token: string | null) => void;
 }
 
+export interface ComputeMeteringEntry {
+  id: string;
+  workspace_id: string;
+  task_id: string;
+  project_id?: string | null;
+  actor_email: string;
+  solver_type: string;
+  parallel_cores: number;
+  wall_clock_sec: number;
+  core_hours: number;
+  status: string;
+  created_at: string;
+}
+
+export interface ComputeMeteringSummary {
+  workspace_id: string;
+  billing_period: string;
+  plan_tier: 'starter' | 'pro' | 'enterprise' | string;
+  monthly_core_hours_limit: number;
+  core_hours_used_month: number;
+  core_hours_total: number;
+  remaining_core_hours: number;
+  percent_used: number;
+  quota_exceeded: boolean;
+  jobs_metered: number;
+  recent_entries: ComputeMeteringEntry[];
+}
+
 export interface UseEnterpriseSessionReturn {
   enterpriseAuthToken: string | null;
   setEnterpriseAuthToken: (token: string | null) => void;
@@ -64,11 +92,14 @@ export interface UseEnterpriseSessionReturn {
   currentUser: EnterpriseSessionActor | null;
   workspaceId: string;
   workspaceVersion: number;
+  isReadOnlyViewer: boolean;
   sessionLoading: boolean;
   sessionError: string | null;
   clusterHealth: ClusterHealthSnapshot;
+  computeMetering: ComputeMeteringSummary | null;
   refreshSession: () => Promise<void>;
   refreshClusterHealth: () => Promise<void>;
+  refreshMetering: () => Promise<void>;
   signIn: (email: string, password: string) => Promise<EnterpriseSessionActor>;
   registerUser: (params: {
     email: string;
@@ -76,6 +107,7 @@ export interface UseEnterpriseSessionReturn {
     password: string;
     role?: 'admin' | 'engineer' | 'viewer';
   }) => Promise<Record<string, unknown>>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   signOut: () => void;
 }
 
@@ -111,12 +143,14 @@ export function useEnterpriseSession(
   const [sessionLoading, setSessionLoading] = useState<boolean>(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [clusterHealth, setClusterHealth] = useState<ClusterHealthSnapshot>(DEFAULT_CLUSTER_HEALTH);
+  const [computeMetering, setComputeMetering] = useState<ComputeMeteringSummary | null>(null);
 
   const onWorkspaceChangeRef = useRef(onWorkspaceChange);
   onWorkspaceChangeRef.current = onWorkspaceChange;
   const lastWorkspaceRef = useRef<string>('ws-default');
 
   const workspaceId = currentUser?.workspace_id || 'ws-default';
+  const isReadOnlyViewer = Boolean(currentUser?.authenticated && currentUser.role === 'viewer');
 
   const setEnterpriseAuthToken = useCallback((token: string | null) => {
     const normalized = token && token.trim() ? token.trim() : null;
@@ -288,10 +322,48 @@ export function useEnterpriseSession(
     [],
   );
 
+  const refreshMetering = useCallback(async () => {
+    try {
+      const res = await fetch('/api/enterprise/metering', {
+        headers: withEnterpriseAuthHeaders(),
+      });
+      if (!res.ok) return;
+      const data = await readJson(res);
+      if (data?.metering && typeof data.metering === 'object') {
+        setComputeMetering(data.metering as ComputeMeteringSummary);
+      }
+    } catch {
+      // Keep last known metering state silently when offline
+    }
+  }, []);
+
+  const changePassword = useCallback(
+    async (currentPassword: string, newPassword: string): Promise<void> => {
+      const res = await fetch('/api/enterprise/auth/change-password', {
+        method: 'POST',
+        headers: withEnterpriseAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+      });
+      const data = await readJson(res);
+      if (!res.ok) {
+        throw new Error(extractApiError(data, `Password change failed (${res.status})`));
+      }
+    },
+    [],
+  );
+
   const signOut = useCallback(() => {
+    const authHeaders = withEnterpriseAuthHeaders();
+    if (authHeaders.Authorization) {
+      void fetch('/api/enterprise/auth/logout', {
+        method: 'POST',
+        headers: authHeaders,
+      }).catch(() => {});
+    }
     syncEnterpriseAuthToken(null);
     setTokenState(null);
     setCurrentUser(null);
+    setComputeMetering(null);
     lastWorkspaceRef.current = 'ws-default';
     setWorkspaceVersion((v) => v + 1);
     onWorkspaceChangeRef.current?.('ws-default', null);
@@ -299,7 +371,8 @@ export function useEnterpriseSession(
 
   useEffect(() => {
     void refreshSession();
-  }, [enterpriseAuthToken, refreshSession]);
+    void refreshMetering();
+  }, [enterpriseAuthToken, refreshSession, refreshMetering]);
 
   useEffect(() => {
     void refreshClusterHealth();
@@ -319,13 +392,17 @@ export function useEnterpriseSession(
     currentUser,
     workspaceId,
     workspaceVersion,
+    isReadOnlyViewer,
     sessionLoading,
     sessionError,
     clusterHealth,
+    computeMetering,
     refreshSession,
     refreshClusterHealth,
+    refreshMetering,
     signIn,
     registerUser,
+    changePassword,
     signOut,
   };
 }

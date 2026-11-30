@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { BoundaryCondition } from '../types/thesis';
 import { JobStatus, SimulationInputs, WorkflowStep } from '../types/studio';
+import { STUDIO_I18N, StudioLocale } from '../utils/i18n';
 
 export interface TreeAction {
   id: string;
@@ -35,17 +36,21 @@ interface SimulationTreeProps {
   onSelectBoundary: (index: number | null) => void;
   actions: Record<WorkflowStep, TreeAction[]>;
   onSelectStep: (step: WorkflowStep) => void;
+  locale?: StudioLocale;
 }
 
-const STEPS: { id: WorkflowStep; label: string; icon: React.ReactNode }[] = [
-  { id: 'geometry', label: '1. Geometry', icon: <Box className="h-4 w-4" /> },
-  { id: 'mesh', label: '2. Mesh & Sizing', icon: <Grid3X3 className="h-4 w-4" /> },
-  { id: 'physics', label: '3. Physics & Materials', icon: <Atom className="h-4 w-4" /> },
-  { id: 'boundaries', label: '4. Boundary Conditions', icon: <Target className="h-4 w-4" /> },
-  { id: 'contacts', label: '5. Contacts & Interfaces', icon: <Link2 className="h-4 w-4" /> },
-  { id: 'solution', label: '6. Solution Controls', icon: <Sliders className="h-4 w-4" /> },
-  { id: 'post', label: '7. Results & Post', icon: <Activity className="h-4 w-4" /> },
-];
+const getLocalizedSteps = (locale: StudioLocale): { id: WorkflowStep; label: string; icon: React.ReactNode }[] => {
+  const tr = STUDIO_I18N[locale];
+  return [
+    { id: 'geometry', label: tr.stepGeometry, icon: <Box className="h-4 w-4" /> },
+    { id: 'mesh', label: tr.stepMesh, icon: <Grid3X3 className="h-4 w-4" /> },
+    { id: 'physics', label: tr.stepPhysics, icon: <Atom className="h-4 w-4" /> },
+    { id: 'boundaries', label: tr.stepBoundaries, icon: <Target className="h-4 w-4" /> },
+    { id: 'contacts', label: tr.stepContacts, icon: <Link2 className="h-4 w-4" /> },
+    { id: 'solution', label: tr.stepSolution, icon: <Sliders className="h-4 w-4" /> },
+    { id: 'post', label: tr.stepPost, icon: <Activity className="h-4 w-4" /> },
+  ];
+};
 
 export const SimulationTree: React.FC<SimulationTreeProps> = ({
   activeStep,
@@ -60,7 +65,9 @@ export const SimulationTree: React.FC<SimulationTreeProps> = ({
   onSelectBoundary,
   actions,
   onSelectStep,
+  locale = 'en',
 }) => {
+  const STEPS = getLocalizedSteps(locale);
   const getStepMeta = (id: WorkflowStep): string | undefined => {
     if (!hasProject) return undefined;
     if (id === 'geometry') return cadName || `${inputs.widthX || '?'}×${inputs.heightY || '?'} m`;

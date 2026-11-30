@@ -3570,6 +3570,21 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
             encoding="utf-8",
         )
 
+    # Apply optional f(T) custom material temperature curve (strictly validated finite floats)
+    temp_curve_meta = _apply_openfoam_temperature_curve(data, fluid, temperature_kelvin)
+    if temp_curve_meta.get("applied"):
+        (case_dir / "constant" / "materialTemperatureTable").write_text(
+            'FoamFile { version 2.0; format ascii; class dictionary; location "constant"; object materialTemperatureTable; }\n'
+            f"operatingTemperatureK {temperature_kelvin:.8g};\n"
+            f"pointsCount {int(temp_curve_meta['points_count'])};\n"
+            f"evaluatedRho {fluid['rho']:.8g};\n"
+            f"evaluatedMu {fluid['mu']:.8g};\n"
+            f"evaluatedNu {fluid['nu']:.8g};\n"
+            f"evaluatedCp {fluid['cp']:.8g};\n"
+            f"evaluatedPr {fluid['prandtl']:.8g};\n",
+            encoding="utf-8",
+        )
+
     # Transport / thermophysical properties
     if is_vof:
         (case_dir / "constant" / "transportProperties").write_text(
@@ -5488,6 +5503,150 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
     return canonicalize_result(out, physics_type=physics_type, input_data=out["input"], solver="CalculiX")
 
 
+def _safe_positive_float(value: Any, *, allow_zero: bool = False) -> Optional[float]:
+    """Strictly parse a finite float (blocks NaN/Inf/string injection into solver decks)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    if allow_zero:
+        return num if num >= 0.0 else None
+    return num if num > 0.0 else None
+
+
+def _sanitize_temperature_curve(raw_curve: Any) -> List[Dict[str, float]]:
+    """Parse and sort temperature-dependent material rows [{tempK, k?, cp?, viscosity?, density?}]."""
+    if not isinstance(raw_curve, list):
+        return []
+    cleaned: List[Dict[str, float]] = []
+    for row in raw_curve[:64]:
+        if not isinstance(row, Mapping):
+            continue
+        temp_k = _safe_positive_float(row.get("tempK", row.get("temp_k")))
+        if temp_k is None or temp_k < 1.0 or temp_k > 10000.0:
+            continue
+        entry: Dict[str, float] = {"tempK": temp_k}
+        for src_key, dst_key in (
+            ("k", "k"),
+            ("thermalConductivity", "k"),
+            ("cp", "cp"),
+            ("specificHeat", "cp"),
+            ("viscosity", "viscosity"),
+            ("mu", "viscosity"),
+            ("density", "density"),
+            ("rho", "density"),
+        ):
+            val = _safe_positive_float(row.get(src_key))
+            if val is not None:
+                entry[dst_key] = val
+        if len(entry) > 1:
+            cleaned.append(entry)
+    cleaned.sort(key=lambda item: item["tempK"])
+    return cleaned
+
+
+def _sanitize_stress_strain_curve(raw_curve: Any) -> List[Tuple[float, float]]:
+    """Parse stress-strain table [{strain, stressMPa}] into strictly non-decreasing (plastic_strain, stress_pa) pairs."""
+    if not isinstance(raw_curve, list):
+        return []
+    parsed: List[Tuple[float, float]] = []
+    for row in raw_curve[:64]:
+        if not isinstance(row, Mapping):
+            continue
+        strain = _safe_positive_float(row.get("strain"), allow_zero=True)
+        stress_mpa = _safe_positive_float(row.get("stressMPa", row.get("stress_mpa")))
+        if strain is None or stress_mpa is None or strain > 10.0:
+            continue
+        parsed.append((strain, stress_mpa * 1e6))
+    if len(parsed) < 2:
+        return []
+    parsed.sort(key=lambda pair: pair[0])
+    # Shift plastic strain so the first yield point starts at 0.0 (CalculiX *PLASTIC requirement)
+    base_strain = parsed[0][0]
+    normalized: List[Tuple[float, float]] = []
+    last_strain = -1.0
+    last_stress = 0.0
+    for eps, sig_pa in parsed:
+        p_eps = max(0.0, eps - base_strain)
+        if p_eps <= last_strain and normalized:
+            continue
+        if sig_pa < last_stress and normalized:
+            sig_pa = last_stress
+        normalized.append((p_eps, sig_pa))
+        last_strain = p_eps
+        last_stress = sig_pa
+    return normalized if len(normalized) >= 2 else []
+
+
+def _interp_curve_property(points: List[Dict[str, float]], key: str, temp_k: float) -> Optional[float]:
+    """Piecewise-linear interpolation of property `key` at `temp_k` (clamped at endpoints)."""
+    series = [(p["tempK"], p[key]) for p in points if key in p]
+    if not series:
+        return None
+    if len(series) == 1 or temp_k <= series[0][0]:
+        return series[0][1]
+    if temp_k >= series[-1][0]:
+        return series[-1][1]
+    for idx in range(len(series) - 1):
+        t0, v0 = series[idx]
+        t1, v1 = series[idx + 1]
+        if t0 <= temp_k <= t1:
+            if abs(t1 - t0) < 1e-12:
+                return v0
+            frac = (temp_k - t0) / (t1 - t0)
+            return v0 + frac * (v1 - v0)
+    return series[-1][1]
+
+
+def _apply_openfoam_temperature_curve(
+    data: Mapping[str, Any],
+    fluid: Dict[str, float],
+    temperature_kelvin: float,
+) -> Dict[str, Any]:
+    """Evaluate custom material f(T) table at operating temperature and update OpenFOAM fluid properties."""
+    mat_dict = data.get("material", {}) if isinstance(data.get("material"), Mapping) else {}
+    raw_curve = data.get("temperatureCurve") or mat_dict.get("temperatureCurve") or mat_dict.get("temperature_curve")
+    points = _sanitize_temperature_curve(raw_curve)
+    if not points:
+        return {"applied": False, "points_count": 0}
+
+    rho_val = _interp_curve_property(points, "density", temperature_kelvin)
+    mu_val = _interp_curve_property(points, "viscosity", temperature_kelvin)
+    cp_val = _interp_curve_property(points, "cp", temperature_kelvin)
+    k_val = _interp_curve_property(points, "k", temperature_kelvin)
+
+    if rho_val is not None:
+        fluid["rho"] = rho_val
+    if mu_val is not None:
+        fluid["mu"] = mu_val
+    if cp_val is not None:
+        fluid["cp"] = cp_val
+    if fluid.get("rho", 0.0) > 0.0 and fluid.get("mu", 0.0) > 0.0:
+        fluid["nu"] = fluid["mu"] / fluid["rho"]
+    if k_val is not None and k_val > 0.0:
+        fluid["k"] = k_val
+        if fluid.get("cp", 0.0) > 0.0 and fluid.get("mu", 0.0) > 0.0:
+            fluid["prandtl"] = max(1e-4, (fluid["cp"] * fluid["mu"]) / k_val)
+
+    return {
+        "applied": True,
+        "points_count": len(points),
+        "operating_temp_k": temperature_kelvin,
+        "evaluated": {
+            "rho": fluid.get("rho"),
+            "mu": fluid.get("mu"),
+            "nu": fluid.get("nu"),
+            "cp": fluid.get("cp"),
+            "k": fluid.get("k"),
+            "prandtl": fluid.get("prandtl"),
+        },
+    }
+
+
 def _build_calculix_material_cards(
     data: Mapping[str, Any],
     *,
@@ -5501,7 +5660,7 @@ def _build_calculix_material_cards(
     is_thermal_only: bool,
     is_coupled_ts: bool,
 ) -> Tuple[List[str], Dict[str, Any]]:
-    """Build authentic CalculiX v2.21 material cards (*ELASTIC, *PLASTIC, or *HYPERELASTIC,NEO HOOKE)."""
+    """Build authentic CalculiX v2.21 material cards (*ELASTIC, tabular/bilinear *PLASTIC, *HYPERELASTIC, f(T) *CONDUCTIVITY/*SPECIFIC HEAT)."""
     mat_dict = data.get("material", {}) if isinstance(data.get("material"), Mapping) else {}
     raw_model = str(data.get("material_model") or mat_dict.get("material_model") or "linear_elastic").strip().lower()
     if raw_model in {"plastic", "elastoplastic", "bilinear_plastic", "plasticity"}:
@@ -5510,6 +5669,13 @@ def _build_calculix_material_cards(
         model_key = "hyperelastic"
     else:
         model_key = "linear_elastic"
+
+    tabular_plastic = _sanitize_stress_strain_curve(
+        data.get("stressStrainCurve") or mat_dict.get("stressStrainCurve") or mat_dict.get("stress_strain_curve")
+    )
+    temp_curve = _sanitize_temperature_curve(
+        data.get("temperatureCurve") or mat_dict.get("temperatureCurve") or mat_dict.get("temperature_curve")
+    )
 
     cards: List[str] = [f"*MATERIAL,NAME={mat_name}"]
     requires_nlgeom = False
@@ -5535,6 +5701,14 @@ def _build_calculix_material_cards(
             requires_nlgeom = True
             meta["hyper_c10_pa"] = c10
             meta["hyper_d1_inv_pa"] = d1
+        elif tabular_plastic:
+            cards.append(f"*ELASTIC\n{E},{nu}")
+            plastic_lines = ["*PLASTIC"] + [f"{sig_pa:.8g},{p_eps:.6g}" for p_eps, sig_pa in tabular_plastic]
+            cards.append("\n".join(plastic_lines))
+            requires_nlgeom = True
+            meta["material_model"] = "tabular_plastic"
+            meta["yield_stress_pa"] = tabular_plastic[0][1]
+            meta["tabular_plasticity_points"] = len(tabular_plastic)
         elif model_key == "plastic":
             raw_sy = data.get("yield_stress_pa") if data.get("yield_stress_pa") is not None else mat_dict.get("yield_stress_pa")
             if raw_sy is None or float(raw_sy) <= 0.0:
@@ -5556,8 +5730,18 @@ def _build_calculix_material_cards(
             cards.append(f"*ELASTIC\n{E},{nu}")
 
     if is_thermal_only or is_coupled_ts:
-        cards.append(f"*CONDUCTIVITY\n{k_cond}")
-        cards.append(f"*SPECIFIC HEAT\n{cp_solid}")
+        k_rows = [(p["k"], p["tempK"]) for p in temp_curve if "k" in p]
+        cp_rows = [(p["cp"], p["tempK"]) for p in temp_curve if "cp" in p]
+        if k_rows:
+            cards.append("*CONDUCTIVITY\n" + "\n".join(f"{k_val:.8g},{t_k:.6g}" for k_val, t_k in k_rows))
+            meta["temperature_curve_k_points"] = len(k_rows)
+        else:
+            cards.append(f"*CONDUCTIVITY\n{k_cond}")
+        if cp_rows:
+            cards.append("*SPECIFIC HEAT\n" + "\n".join(f"{cp_val:.8g},{t_k:.6g}" for cp_val, t_k in cp_rows))
+            meta["temperature_curve_cp_points"] = len(cp_rows)
+        else:
+            cards.append(f"*SPECIFIC HEAT\n{cp_solid}")
     if is_coupled_ts:
         cards.append(f"*EXPANSION,ZERO=293.15\n{alpha_exp}")
     if density > 0:
