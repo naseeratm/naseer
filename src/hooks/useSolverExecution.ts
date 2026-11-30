@@ -86,6 +86,7 @@ export interface UseSolverExecutionReturn {
   runSimulation: () => Promise<void>;
   cancelSimulation: () => void;
   handleResumeCheckpoint: (parentTaskId: string) => Promise<void>;
+  handleApplyDiagnosticFix: (parentTaskId: string, customPatch?: Record<string, unknown>) => Promise<void>;
   runMeshStudy: (keyResultId: string) => Promise<void>;
   handleRunRealWizardBatch: (
     cases: SweepCaseRow[],
@@ -654,6 +655,162 @@ export function useSolverExecution(options: UseSolverExecutionOptions): UseSolve
     [currentProject, isSolverRunning, onNotify, recordIssue, setCurrentProject, simulationInputs],
   );
 
+  const handleApplyDiagnosticFix = useCallback(
+    async (parentTaskId: string, customPatch?: Record<string, unknown>): Promise<void> => {
+      if (!parentTaskId || isSolverRunning) return;
+      const runId = ++runIdRef.current;
+      const assertActive = () => {
+        if (runIdRef.current !== runId) throw new SimulationCancelledError();
+      };
+
+      setSolverJobStatus('queued');
+      setSolverProgress(4);
+      setSolverCurrentIteration(null);
+      setConsoleTab('logs');
+      let latestLogs: string[] = [
+        `[${new Date().toISOString()}] Applying verified diagnostic remediation patch to job ${parentTaskId}…`,
+      ];
+      setSolverLogs(latestLogs);
+
+      try {
+        const response = await fetch(
+          `/api/jobs/${encodeURIComponent(parentTaskId)}/diagnostics/apply-fix`,
+          {
+            method: 'POST',
+            headers: withEnterpriseAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              ...(customPatch ? { custom_patch: customPatch } : {}),
+              execution_mode: simulationInputs.executionMode === 'direct' ? 'direct' : 'celery',
+            }),
+          },
+        );
+        const submitPayload = await readJson(response);
+        assertActive();
+        if (!response.ok || submitPayload?.success === false) {
+          throw new Error(extractApiError(submitPayload, `Diagnostic apply-fix failed (${response.status})`));
+        }
+
+        const isDirect =
+          simulationInputs.executionMode === 'direct' ||
+          (!submitPayload?.task_id && Boolean(submitPayload?.result));
+        let job: any;
+        const childTaskId: string | undefined = submitPayload?.task_id;
+
+        if (isDirect) {
+          job = { status: 'COMPLETED', result: submitPayload?.result ?? submitPayload, logs: [] };
+        } else {
+          if (!childTaskId) {
+            throw new Error('Backend did not return a child task_id for diagnostic fix re-run');
+          }
+          activeTaskIdRef.current = childTaskId;
+          setActiveTaskId(childTaskId);
+          setLiveJobTelemetry(null);
+          setJobWallClockSec(0);
+
+          simAbortRef.current?.abort();
+          const abortController = new AbortController();
+          simAbortRef.current = abortController;
+
+          try {
+            job = await streamJobUntilDone(childTaskId, {
+              signal: abortController.signal,
+              pollIntervalMs: 1000,
+              onProgress: (snap: any) => {
+                if (runIdRef.current !== runId) return;
+                const st = String(snap?.status ?? 'QUEUED').toUpperCase();
+                setSolverJobStatus(
+                  st === 'RUNNING'
+                    ? 'running'
+                    : st === 'COMPLETED'
+                      ? 'completed'
+                      : st === 'FAILED'
+                        ? 'failed'
+                        : st === 'CANCELLED'
+                          ? 'cancelled'
+                          : 'queued',
+                );
+                if (typeof snap?.progress === 'number') setSolverProgress(snap.progress);
+                if (typeof snap?.current_iteration === 'number' && snap.current_iteration > 0) {
+                  setSolverCurrentIteration(snap.current_iteration);
+                }
+                if (typeof snap?.wall_clock_sec === 'number' && Number.isFinite(snap.wall_clock_sec)) {
+                  setJobWallClockSec(snap.wall_clock_sec);
+                }
+                if (snap?.telemetry && typeof snap.telemetry === 'object') {
+                  setLiveJobTelemetry(snap.telemetry as LiveJobTelemetry);
+                }
+                if (snap?.live_courant && typeof snap.live_courant === 'object') {
+                  setLiveCourant(snap.live_courant as LiveCourantTelemetry);
+                }
+                if (Array.isArray(snap?.logs) && snap.logs.length > 0) {
+                  latestLogs = snap.logs.map(String);
+                  setSolverLogs(latestLogs);
+                }
+                const liveSeries = parseLiveResiduals(snap?.live_residuals);
+                if (liveSeries.length > 0) setSolverResidualSeries(liveSeries);
+              },
+            });
+          } finally {
+            if (simAbortRef.current === abortController) simAbortRef.current = null;
+          }
+          assertActive();
+          activeTaskIdRef.current = null;
+          setActiveTaskId(null);
+          const finalStatus = String(job?.status ?? 'FAILED').toUpperCase();
+          if (finalStatus !== 'COMPLETED') {
+            throw new Error(extractApiError(job, `Remediated job ${finalStatus.toLowerCase()}`));
+          }
+        }
+
+        const payload = job.result && typeof job.result === 'object' ? job.result : {};
+        const solverData = payload?.data?.solver_results ?? payload?.data ?? payload;
+        setResults({
+          ...payload,
+          ...solverData,
+          temperature_matrix: toRealTemperatureMatrix(solverData?.temperature_matrix),
+        });
+        if (currentProject) {
+          const normalized = normalizeSolverResponse(payload, currentProject);
+          normalized.logs = latestLogs;
+          setSolverResidualSeries(normalized.residualSeries ?? []);
+          const simulationRun: SimulationRunRecord = {
+            taskId: childTaskId || (typeof job?.task_id === 'string' ? job.task_id : undefined),
+            executionMode: isDirect ? 'direct' : 'celery',
+            submittedRequest: {
+              action: 'diagnostic_fix',
+              parent_task_id: parentTaskId,
+              applied_patch: submitPayload?.applied_patch,
+            },
+            result: payload,
+            logs: latestLogs,
+            recordedAt: new Date().toISOString(),
+          };
+          setCurrentProject((project) =>
+            project
+              ? {
+                  ...project,
+                  normalizedSolverResult: normalized,
+                  simulationRun,
+                  scriptExecutionLog: [...(project.scriptExecutionLog || []), ...latestLogs],
+                }
+              : project,
+          );
+        }
+        setSolverJobStatus('completed');
+        setSolverProgress(100);
+        onNotify('Diagnostic remediation applied and re-run completed.', 4000);
+      } catch (err) {
+        if (err instanceof SimulationCancelledError) return;
+        const msg = err instanceof Error ? err.message : 'Diagnostic remediation failed';
+        setSolverJobStatus('failed');
+        setSolverLogs((prev) => [...prev, `[${new Date().toISOString()}] ERROR: ${msg}`]);
+        recordIssue(msg);
+        setConsoleTab('errors');
+      }
+    },
+    [currentProject, isSolverRunning, onNotify, recordIssue, setCurrentProject, simulationInputs],
+  );
+
   const runMeshStudy = useCallback(
     async (keyResultId: string): Promise<void> => {
       if (!currentProject || meshStudyRunning) return;
@@ -981,6 +1138,7 @@ export function useSolverExecution(options: UseSolverExecutionOptions): UseSolve
     runSimulation,
     cancelSimulation,
     handleResumeCheckpoint,
+    handleApplyDiagnosticFix,
     runMeshStudy,
     handleRunRealWizardBatch,
     resetSolverState,

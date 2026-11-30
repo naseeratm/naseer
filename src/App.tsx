@@ -1288,6 +1288,9 @@ export default function App() {
                     ? () => solver.handleResumeCheckpoint(activeSolverTaskId)
                     : undefined
                 }
+                taskId={activeSolverTaskId}
+                readOnly={isViewer}
+                onApplyDiagnosticFix={solver.handleApplyDiagnosticFix}
                 issues={solver.consoleIssues}
                 residualSeries={solver.solverResidualSeries}
                 onClearIssues={solver.clearConsoleIssues}

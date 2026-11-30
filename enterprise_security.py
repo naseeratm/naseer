@@ -1351,3 +1351,80 @@ class EnterpriseSecurityService:
                 )
                 for r in rows
             ]
+
+
+class ProductionConfigError(RuntimeError):
+    """Raised on startup when NASEER_ENV=production violates mandatory security invariants."""
+
+    def __init__(self, failures: List[str]) -> None:
+        self.failures = list(failures)
+        joined = "; ".join(self.failures)
+        super().__init__(f"Production configuration failed safety validation: {joined}")
+
+
+_WEAK_SECRET_MARKERS = (
+    "change-me",
+    "changeme",
+    "replace-me",
+    "placeholder",
+    "dev-secret",
+    "test-secret",
+    "naseer-dev",
+    "default-secret",
+    "supersecret",
+    "your-secret",
+    "example",
+)
+
+
+def validate_production_config(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Validate mandatory production security invariants when NASEER_ENV=production.
+
+    Checks:
+      1. NASEER_JWT_SECRET must be >= 32 chars and free of weak/placeholder strings.
+      2. NASEER_AUTH_MODE must be strictly 'enforced' (never 'local_open').
+      3. NASEER_ALLOWED_ORIGINS must be explicitly configured and never contain wildcard '*'.
+
+    Returns a summary dict when valid (or when not in production mode).
+    Raises ProductionConfigError listing every failed check in production mode.
+    """
+    source = os.environ if env is None else env
+    env_name = str(source.get("NASEER_ENV") or "").strip().lower()
+    if env_name != "production":
+        return {"env": env_name or "development", "enforced_checks": False, "valid": True}
+
+    failures: List[str] = []
+
+    jwt_secret = str(source.get("NASEER_JWT_SECRET") or "").strip()
+    jwt_lower = jwt_secret.lower()
+    if len(jwt_secret) < 32:
+        failures.append("NASEER_JWT_SECRET must be set and at least 32 characters long in production.")
+    elif any(marker in jwt_lower for marker in _WEAK_SECRET_MARKERS) or len(set(jwt_secret)) < 8:
+        failures.append(
+            "NASEER_JWT_SECRET appears to be a weak, repeated, or placeholder value; generate a high-entropy secret."
+        )
+
+    auth_mode = str(source.get("NASEER_AUTH_MODE") or "local_open").strip().lower()
+    if auth_mode != "enforced":
+        failures.append(
+            f"NASEER_AUTH_MODE must be 'enforced' in production (got '{auth_mode or 'unset'}')."
+        )
+
+    raw_origins = str(source.get("NASEER_ALLOWED_ORIGINS") or "").strip()
+    origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+    if not origins:
+        failures.append("NASEER_ALLOWED_ORIGINS must be explicitly configured in production.")
+    elif any(o == "*" or "*" in o for o in origins):
+        failures.append("NASEER_ALLOWED_ORIGINS must not contain wildcard '*' in production.")
+
+    if failures:
+        raise ProductionConfigError(failures)
+
+    return {
+        "env": "production",
+        "enforced_checks": True,
+        "valid": True,
+        "auth_mode": auth_mode,
+        "origins_count": len(origins),
+    }
+

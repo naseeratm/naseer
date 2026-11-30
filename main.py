@@ -1,10 +1,12 @@
 import asyncio
 import base64
+import hmac
 import io
 import json
 import math
 import os
 import shutil
+import time
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -39,6 +41,12 @@ from backend.file_parser import parse_engineering_file
 from backend.enterprise_saas_store import EnterpriseSaaSStore, SaaSStoreError
 from backend.physics_ai_surrogate import PhysicsAISurrogateService, SurrogateError
 from backend.project_store import ProjectStoreError, ProjectStoreService
+from backend.rate_limiter import (
+    SlidingWindowRateLimiter,
+    classify_rate_limit_bucket,
+    is_rate_limit_enabled,
+)
+from backend.solver_diagnostics import DiagnosticsError, diagnose_job, sanitize_parameter_patch
 from backend.volumetric_post import (
     HAS_PYVISTA,
     VolumetricBackendUnavailableError,
@@ -51,7 +59,12 @@ from backend.volumetric_post import (
 )
 from backend.vv_metrics import KeyResultUnavailable, MeshStudyError, key_result_specs, resolve_key_result, run_mesh_study
 from cae_repository import JobRepository
-from enterprise_security import EnterpriseSecurityService, SecurityError
+from enterprise_security import (
+    EnterpriseSecurityService,
+    ProductionConfigError,
+    SecurityError,
+    validate_production_config,
+)
 from object_storage import ObjectStorageError, ObjectStorageService
 from universal_dispatcher import (
     REDIS_URL,
@@ -86,6 +99,9 @@ optimization_service = DesignOptimizationService(
     surrogate_service=surrogate_service,
 )
 
+# Fail-fast production configuration safety guard (only active when NASEER_ENV=production)
+validate_production_config()
+
 app = FastAPI(title="NASEER Universal CAE Engine API")
 
 
@@ -114,6 +130,89 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept", "X-Requested-With"],
 )
+
+
+def _extract_client_ip(request: Request) -> str:
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        first_hop = xff.split(",")[0].strip()
+        if first_hop:
+            return first_hop[:64]
+    if request.client and request.client.host:
+        return str(request.client.host)[:64]
+    return "local"
+
+
+def _rate_limiter_redis_factory() -> Optional[Any]:
+    return _get_redis_client()
+
+
+rate_limiter = SlidingWindowRateLimiter(redis_client_factory=_rate_limiter_redis_factory)
+
+
+def _register_http_middleware(fn):
+    """Register FastAPI HTTP middleware when real FastAPI is active (safe under bare-host test shims)."""
+    if hasattr(app, "middleware"):
+        return app.middleware("http")(fn)
+    return fn
+
+
+@_register_http_middleware
+async def sliding_window_rate_limit_middleware(request: Request, call_next):
+    """Commercial sliding-window rate limiter for auth, compute, and general API buckets."""
+    if not is_rate_limit_enabled():
+        return await call_next(request)
+
+    bucket = classify_rate_limit_bucket(request.method, request.url.path)
+    if bucket is None:
+        return await call_next(request)
+
+    client_key = _extract_client_ip(request)
+    if bucket == "compute":
+        auth_header = request.headers.get("authorization")
+        if auth_header:
+            try:
+                actor = security_service.resolve_actor(auth_header, require_role="viewer")
+                client_key = f"ws:{_actor_workspace(actor)}"
+            except Exception:
+                pass
+
+    decision = rate_limiter.check(bucket, client_key)
+    if not decision.allowed:
+        return JSONResponse(
+            status_code=getattr(status, "HTTP_429_TOO_MANY_REQUESTS", 429),
+            headers={
+                "Retry-After": str(decision.retry_after_sec),
+                "X-RateLimit-Limit": str(decision.limit),
+                "X-RateLimit-Remaining": "0",
+            },
+            content={
+                "success": False,
+                "code": "RATE_LIMIT_EXCEEDED",
+                "error": f"Rate limit exceeded for '{decision.bucket}' bucket ({decision.limit} req/min). Retry in {decision.retry_after_sec}s.",
+                "retry_after_sec": decision.retry_after_sec,
+            },
+        )
+
+    response = await call_next(request)
+    response.headers["X-RateLimit-Limit"] = str(decision.limit)
+    response.headers["X-RateLimit-Remaining"] = str(decision.remaining)
+    return response
+
+
+@_register_http_middleware
+async def commercial_security_headers_middleware(request: Request, call_next):
+    """Attach standard commercial HTTP security headers on all API responses."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    env_mode = (os.getenv("NASEER_ENV") or "").strip().lower()
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").strip().lower()
+    if env_mode == "production" or forwarded_proto == "https" or request.url.scheme == "https":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 
 # ---------------------------------------------------------
@@ -533,6 +632,14 @@ async def adjoint_solver_error_handler(request: Request, exc: AdjointSolverError
     )
 
 
+@app.exception_handler(DiagnosticsError)
+async def diagnostics_error_handler(request: Request, exc: DiagnosticsError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"success": False, "code": exc.code, "error": exc.detail},
+    )
+
+
 def _actor_workspace(actor: Dict[str, Any]) -> str:
     return str(actor.get("workspace_id") or "ws-default").strip() or "ws-default"
 
@@ -734,6 +841,198 @@ def _inspect_celery_cluster() -> Dict[str, Any]:
 async def health_check():
     """Live probe of container solvers (from worker container if online), Redis broker, and active Celery workers."""
     return _inspect_celery_cluster()
+
+
+def _check_database_connectivity() -> bool:
+    """Execute a real SELECT 1 probe against the active PostgreSQL or SQLite database."""
+    try:
+        if getattr(job_repository, "_use_sqlalchemy", False) and job_repository.engine is not None:
+            from sqlalchemy import text as sa_text
+
+            with job_repository.engine.connect() as conn:
+                row = conn.execute(sa_text("SELECT 1")).scalar()
+                return row == 1
+        conn = job_repository._sqlite_conn()
+        try:
+            row = conn.execute("SELECT 1").fetchone()
+            return bool(row and row[0] == 1)
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+
+def _collect_real_db_metrics() -> Dict[str, Any]:
+    """Query strictly real counts from PostgreSQL/SQLite tables for Prometheus exposition."""
+    job_counts: Dict[str, int] = {}
+    projects_total = 0
+    surrogates_total = 0
+    opt_studies_total = 0
+
+    try:
+        if getattr(job_repository, "_use_sqlalchemy", False) and job_repository.engine is not None:
+            from sqlalchemy import text as sa_text
+
+            with job_repository.engine.connect() as conn:
+                for st_row in conn.execute(sa_text("SELECT status, COUNT(*) FROM cae_jobs GROUP BY status")).fetchall():
+                    status_key = str(st_row[0] or "UNKNOWN").upper()
+                    job_counts[status_key] = int(st_row[1] or 0)
+                for table_name, target in (
+                    ("cae_projects", "projects"),
+                    ("cae_surrogate_models", "surrogates"),
+                    ("cae_optimization_studies", "opt_studies"),
+                ):
+                    try:
+                        cnt = int(conn.execute(sa_text(f"SELECT COUNT(*) FROM {table_name}")).scalar() or 0)
+                    except Exception:
+                        cnt = 0
+                    if target == "projects":
+                        projects_total = cnt
+                    elif target == "surrogates":
+                        surrogates_total = cnt
+                    else:
+                        opt_studies_total = cnt
+        else:
+            conn = job_repository._sqlite_conn()
+            try:
+                for st_row in conn.execute("SELECT status, COUNT(*) FROM cae_jobs GROUP BY status").fetchall():
+                    status_key = str(st_row[0] or "UNKNOWN").upper()
+                    job_counts[status_key] = int(st_row[1] or 0)
+                for table_name, target in (
+                    ("cae_projects", "projects"),
+                    ("cae_surrogate_models", "surrogates"),
+                    ("cae_optimization_studies", "opt_studies"),
+                ):
+                    try:
+                        row = conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()
+                        cnt = int(row[0] or 0) if row else 0
+                    except Exception:
+                        cnt = 0
+                    if target == "projects":
+                        projects_total = cnt
+                    elif target == "surrogates":
+                        surrogates_total = cnt
+                    else:
+                        opt_studies_total = cnt
+            finally:
+                conn.close()
+    except Exception:
+        pass
+
+    return {
+        "job_counts": job_counts,
+        "projects_total": projects_total,
+        "surrogates_total": surrogates_total,
+        "opt_studies_total": opt_studies_total,
+    }
+
+
+def _prom_escape(label_val: str) -> str:
+    return str(label_val).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+@app.get("/api/health/ready")
+async def readiness_probe():
+    """Production Kubernetes/Docker readiness probe verifying DB, Redis, and >=1 online worker."""
+    db_ok = _check_database_connectivity()
+    cluster = _inspect_celery_cluster()
+    redis_ok = bool(cluster.get("redis"))
+    workers_online = int(cluster.get("workers_online") or 0)
+    workers_ok = workers_online >= 1
+
+    failing: List[str] = []
+    if not db_ok:
+        failing.append("database")
+    if not redis_ok:
+        failing.append("redis")
+    if not workers_ok:
+        failing.append("workers")
+
+    ready = len(failing) == 0
+    payload = {
+        "ready": ready,
+        "status": "READY" if ready else "DEGRADED",
+        "checks": {
+            "database": db_ok,
+            "redis": redis_ok,
+            "workers": workers_ok,
+        },
+        "workers_online": workers_online,
+        "failing_components": failing,
+    }
+    return JSONResponse(
+        status_code=getattr(status, "HTTP_200_OK", 200) if ready else getattr(status, "HTTP_503_SERVICE_UNAVAILABLE", 503),
+        content=payload,
+    )
+
+
+@app.get("/api/metrics")
+async def prometheus_metrics(http_request: Request):
+    """Real-time Prometheus text exposition format (0.0.4) backed by live DB and worker heartbeats."""
+    configured_token = (os.getenv("NASEER_METRICS_TOKEN") or "").strip()
+    if configured_token:
+        auth_header = (http_request.headers.get("authorization") or "").strip()
+        bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        header_token = (http_request.headers.get("x-metrics-token") or "").strip()
+        supplied = bearer or header_token
+        if not supplied or not hmac.compare_digest(supplied, configured_token):
+            raise HTTPException(
+                status_code=getattr(status, "HTTP_401_UNAUTHORIZED", 401),
+                detail={"success": False, "code": "METRICS_UNAUTHORIZED", "error": "Invalid or missing metrics token."},
+            )
+    else:
+        auth_mode = (os.getenv("NASEER_AUTH_MODE") or "local_open").strip().lower()
+        client_ip = _extract_client_ip(http_request)
+        is_internal_scrape = client_ip in {"127.0.0.1", "::1", "localhost", "testclient"} or client_ip.startswith(
+            ("10.", "172.", "192.168.")
+        )
+        if auth_mode == "enforced" and not is_internal_scrape:
+            security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+
+    cluster = _inspect_celery_cluster()
+    counts = _collect_real_db_metrics()
+    workers_online = int(cluster.get("workers_online") or 0)
+    total_cores = int(cluster.get("total_cluster_cores") or 0)
+    solvers = cluster.get("solvers") if isinstance(cluster.get("solvers"), dict) else {}
+
+    lines: List[str] = [
+        "# HELP naseer_workers_online Number of online Celery CAE solver workers reporting heartbeats.",
+        "# TYPE naseer_workers_online gauge",
+        f"naseer_workers_online {workers_online}",
+        "# HELP naseer_cluster_mpi_cores Total available MPI CPU cores across online solver workers.",
+        "# TYPE naseer_cluster_mpi_cores gauge",
+        f"naseer_cluster_mpi_cores {total_cores}",
+        "# HELP naseer_jobs_total Total persisted CAE simulation jobs by status.",
+        "# TYPE naseer_jobs_total gauge",
+    ]
+    job_counts: Dict[str, int] = counts["job_counts"]
+    for st_name in sorted(set(["QUEUED", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"]) | set(job_counts.keys())):
+        lines.append(f'naseer_jobs_total{{status="{_prom_escape(st_name)}"}} {int(job_counts.get(st_name, 0))}')
+
+    lines.extend([
+        "# HELP naseer_projects_total Total persisted workspace CAE projects.",
+        "# TYPE naseer_projects_total gauge",
+        f"naseer_projects_total {int(counts['projects_total'])}",
+        "# HELP naseer_surrogate_models_total Total trained Physics-AI surrogate models.",
+        "# TYPE naseer_surrogate_models_total gauge",
+        f"naseer_surrogate_models_total {int(counts['surrogates_total'])}",
+        "# HELP naseer_optimization_studies_total Total Bayesian/Adjoint design optimization studies.",
+        "# TYPE naseer_optimization_studies_total gauge",
+        f"naseer_optimization_studies_total {int(counts['opt_studies_total'])}",
+        "# HELP naseer_solver_ready Availability flag (1=ready, 0=unavailable) per native CAE solver.",
+        "# TYPE naseer_solver_ready gauge",
+    ])
+    for solver_name, info in sorted(solvers.items()):
+        if isinstance(info, dict) and "available" in info:
+            ready_val = 1 if info.get("available") else 0
+            lines.append(f'naseer_solver_ready{{solver="{_prom_escape(solver_name)}"}} {ready_val}')
+        elif isinstance(info, bool):
+            lines.append(f'naseer_solver_ready{{solver="{_prom_escape(solver_name)}"}} {1 if info else 0}')
+
+    return Response(
+        content="\n".join(lines) + "\n",
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 @app.get("/api/cluster/status")
@@ -1462,6 +1761,185 @@ async def resume_job(
         "status": "QUEUED",
         "message": f"Resuming OpenFOAM case from checkpoint t={latest_time} as job {new_task_id}.",
     }
+
+
+class DiagnosticApplyFixRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    custom_patch: Optional[Dict[str, Any]] = None
+    execution_mode: ExecutionMode = ExecutionMode.CELERY
+
+
+def _allowed_job_storage_roots() -> List[Path]:
+    return [
+        Path(p).resolve()
+        for p in (
+            os.getenv("NASEER_JOB_DIR", ""),
+            os.getenv("OPENFOAM_CASE_ROOT", ""),
+            os.getenv("CAE_WORK_DIR", ""),
+            "/app/jobs",
+            "/shared_jobs",
+            str(Path.cwd() / "jobs"),
+        )
+        if p
+    ]
+
+
+def _extract_optional_confined_case_dir(job: Dict[str, Any]) -> Optional[Path]:
+    res = job.get("result") or {}
+    if not isinstance(res, dict):
+        return None
+    nested = res.get("data") if isinstance(res.get("data"), dict) else {}
+    artifacts = res.get("artifacts") if isinstance(res.get("artifacts"), dict) else {}
+    case_dir_raw = (
+        res.get("case_directory")
+        or artifacts.get("case_directory")
+        or nested.get("case_directory")
+    )
+    if not case_dir_raw or not isinstance(case_dir_raw, str):
+        return None
+    try:
+        case_path = Path(case_dir_raw).resolve()
+    except Exception:
+        return None
+    roots = _allowed_job_storage_roots()
+    if not any(case_path == root or case_path.is_relative_to(root) for root in roots):
+        return None
+    return case_path if case_path.is_dir() else None
+
+
+@app.get("/api/jobs/{task_id}/diagnostics")
+async def get_job_diagnostics(task_id: str, http_request: Request):
+    """Run evidence-backed closed-loop numerical diagnostics on a workspace job (Zero-Mock)."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    job = _repo_get_job(task_id, workspace_id=ws_id)
+    if not job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"success": False, "code": "JOB_NOT_FOUND", "error": f"Job {task_id} not found."},
+        )
+    case_dir = _extract_optional_confined_case_dir(job)
+    return diagnose_job(job, case_dir=case_dir, allowed_roots=_allowed_job_storage_roots())
+
+
+@app.post("/api/jobs/{task_id}/diagnostics/apply-fix", status_code=status.HTTP_202_ACCEPTED)
+async def apply_job_diagnostic_fix(
+    task_id: str,
+    http_request: Request,
+    fix_req: Optional[DiagnosticApplyFixRequest] = None,
+):
+    """Merge verified diagnostic parameter patches into the original job and dispatch a real re-run."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = _extract_client_ip(http_request)
+
+    parent_job = _repo_get_job(task_id, workspace_id=ws_id)
+    if not parent_job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"success": False, "code": "JOB_NOT_FOUND", "error": f"Job {task_id} not found."},
+        )
+
+    saas_store.check_compute_allowance(ws_id)
+
+    case_dir = _extract_optional_confined_case_dir(parent_job)
+    diag = diagnose_job(parent_job, case_dir=case_dir, allowed_roots=_allowed_job_storage_roots())
+    base_patch = sanitize_parameter_patch(diag.get("merged_patch") or {})
+    override_patch = sanitize_parameter_patch(fix_req.custom_patch if fix_req else None)
+    applied_patch = {**base_patch, **override_patch}
+
+    if not applied_patch:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "success": False,
+                "code": "NO_FIX_AVAILABLE",
+                "error": "No automated parameter patch is required or provided for this job.",
+            },
+        )
+
+    original_payload = parent_job.get("payload") or parent_job.get("input") or {}
+    if not isinstance(original_payload, dict):
+        original_payload = {}
+
+    fix_codes = [str(item.get("code")) for item in (diag.get("issues") or []) if item.get("code")]
+    exec_mode = fix_req.execution_mode.value if fix_req else "celery"
+    merged_payload: Dict[str, Any] = {
+        **original_payload,
+        **applied_patch,
+        "execution_mode": exec_mode,
+        "parent_task_id": task_id,
+        "diagnostic_fix_codes": fix_codes,
+        "diagnostic_applied_patch": applied_patch,
+        "workspace_id": ws_id,
+        "actor_email": actor["email"],
+    }
+    _validate_request_cad_paths(merged_payload)
+    physics_type = classify_physics(merged_payload)
+    merged_payload["physics_type"] = physics_type
+
+    if exec_mode == "direct":
+        result = execute_simulation(merged_payload)
+        security_service.record_audit(
+            actor_email=actor["email"],
+            actor_role=actor["role"],
+            workspace_id=ws_id,
+            action="diagnostics.apply_fix",
+            resource=f"job:{task_id}",
+            status="allowed" if result.get("status") != "error" else "failed",
+            detail={"parent_task_id": task_id, "applied_patch": applied_patch, "fix_codes": fix_codes, "mode": "direct"},
+            ip_address=client_ip,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content={
+                "success": result.get("status") != "error",
+                "parent_task_id": task_id,
+                "applied_patch": applied_patch,
+                "diagnostic_fix_codes": fix_codes,
+                "status": "COMPLETED" if result.get("status") != "error" else "FAILED",
+                "result": result,
+            },
+        )
+
+    new_task_id = str(uuid.uuid4())
+    try:
+        job_repository.create(new_task_id, merged_payload)
+        celery_app.send_task(
+            "universal_dispatcher.run_simulation",
+            args=[merged_payload],
+            kwargs={},
+            task_id=new_task_id,
+        )
+    except Exception as exc:
+        job_repository.update(new_task_id, status="FAILED", error=str(exc))
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"success": False, "code": "BROKER_UNAVAILABLE", "error": str(exc)},
+        )
+
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="diagnostics.apply_fix",
+        resource=f"job:{new_task_id}",
+        status="allowed",
+        detail={"parent_task_id": task_id, "applied_patch": applied_patch, "fix_codes": fix_codes},
+        ip_address=client_ip,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content={
+            "success": True,
+            "task_id": new_task_id,
+            "parent_task_id": task_id,
+            "applied_patch": applied_patch,
+            "diagnostic_fix_codes": fix_codes,
+            "status": "QUEUED",
+        },
+    )
 
 
 def _resolve_confined_job_case_dir(task_id: str, workspace_id: Optional[str] = None) -> Path:

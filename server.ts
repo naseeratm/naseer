@@ -53,6 +53,23 @@ let activeLicenseConfig = {
 console.log(`[NASEER Universal CAE Studio] Solver bridge starting on port ${PORT} -> Docker FastAPI ${DEFAULT_PYTHON_URL}`);
 
 
+// Commercial HTTP security headers applied across API and production responses
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  const isProd = process.env.NASEER_ENV === 'production' || process.env.NODE_ENV === 'production';
+  const isApi = (req.path || '').startsWith('/api/');
+  if (isProd || isApi) {
+    res.setHeader('X-Frame-Options', 'DENY');
+  }
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  if (isProd || forwardedProto === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
 // Canonical job authority: FastAPI owns all simulation jobs. These routes are a strict
 // reverse proxy and are mounted before the body parsers so the raw request body is forwarded untouched.
 const HOP_BY_HOP_HEADERS = new Set([
@@ -177,7 +194,7 @@ async function proxyToFastApi(req: Request, res: Response) {
   }
 }
 app.use(
-  ['/api/run-simulation', '/api/jobs', '/api/verify-job', '/api/provenance', '/api/mesh-study', '/api/mesh-generate', '/api/cad-preview', '/api/cad', '/api/parametric-sweep', '/api/vv', '/api/telemetry', '/api/enterprise', '/api/projects', '/api/materials', '/api/surrogate', '/api/optimization'],
+  ['/api/run-simulation', '/api/jobs', '/api/verify-job', '/api/provenance', '/api/mesh-study', '/api/mesh-generate', '/api/cad-preview', '/api/cad', '/api/parametric-sweep', '/api/vv', '/api/telemetry', '/api/enterprise', '/api/projects', '/api/materials', '/api/surrogate', '/api/optimization', '/api/metrics', '/api/health'],
   proxyToFastApi,
 );
 // Stream raw multipart/form-data CAD/mesh uploads directly to FastAPI without JSON buffering

@@ -1,6 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Terminal, LineChart, AlertTriangle, XCircle, ChevronDown, ChevronUp, Trash2, RotateCcw } from 'lucide-react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Terminal, LineChart, AlertTriangle, XCircle, ChevronDown, ChevronUp, Trash2, RotateCcw, Wrench } from 'lucide-react';
 import { ConsoleIssue, ConsoleTab, JobStatus } from '../types/studio';
+import { ErrorBoundary, PanelLoadingFallback } from './ErrorBoundary';
+
+const DiagnosticsModal = React.lazy(() => import('./DiagnosticsModal'));
 
 export interface ResidualSeriesPoint {
   iteration: number;
@@ -30,6 +33,9 @@ interface SolverConsoleProps {
   liveCourant?: LiveCourantTelemetry | null;
   canResumeCheckpoint?: boolean;
   onResumeCheckpoint?: () => void;
+  taskId?: string | null;
+  readOnly?: boolean;
+  onApplyDiagnosticFix?: (taskId: string, customPatch?: Record<string, unknown>) => Promise<void>;
   issues: ConsoleIssue[];
   residualSeries?: ResidualSeries[];
   onClearIssues: () => void;
@@ -127,12 +133,16 @@ export const SolverConsole: React.FC<SolverConsoleProps> = ({
   liveCourant = null,
   canResumeCheckpoint = false,
   onResumeCheckpoint,
+  taskId = null,
+  readOnly = false,
+  onApplyDiagnosticFix,
   issues,
   residualSeries = [],
   onClearIssues,
 }) => {
   const [height, setHeight] = useState(232);
   const [collapsed, setCollapsed] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const dragRef = useRef<{ startY: number; startHeight: number } | null>(null);
   const logEndRef = useRef<HTMLDivElement | null>(null);
   const logScrollRef = useRef<HTMLDivElement | null>(null);
@@ -228,6 +238,21 @@ export const SolverConsole: React.FC<SolverConsoleProps> = ({
           )}
           {typeof progress === 'number' && ` · ${Math.min(100, Math.max(0, Math.round(progress)))}%`}
         </span>
+        {taskId && (status === 'completed' || status === 'failed') && onApplyDiagnosticFix && (
+          <button
+            type="button"
+            onClick={() => setDiagnosticsOpen(true)}
+            title="Inspect real solver logs & auto-remediation patch"
+            className={`mr-1.5 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+              status === 'failed'
+                ? 'border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                : 'border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700'
+            }`}
+          >
+            <Wrench className="h-3 w-3" />
+            <span>Diagnose &amp; Fix</span>
+          </button>
+        )}
         {canResumeCheckpoint && onResumeCheckpoint && (
           <button
             type="button"
@@ -332,6 +357,22 @@ export const SolverConsole: React.FC<SolverConsoleProps> = ({
             </div>
           )}
         </div>
+      )}
+      {diagnosticsOpen && taskId && onApplyDiagnosticFix && (
+        <ErrorBoundary
+          title="Solver Diagnostics Error"
+          onReset={() => setDiagnosticsOpen(false)}
+        >
+          <Suspense fallback={<PanelLoadingFallback label="Loading Solver Diagnostics…" compact />}>
+            <DiagnosticsModal
+              isOpen={diagnosticsOpen}
+              taskId={taskId}
+              readOnly={readOnly}
+              onClose={() => setDiagnosticsOpen(false)}
+              onApplyFix={onApplyDiagnosticFix}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
     </section>
   );

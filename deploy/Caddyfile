@@ -1,0 +1,63 @@
+# ==============================================================================
+# NASEER Universal CAE Studio — Production TLS 1.3 Reverse Proxy (Caddy 2)
+# Automatic Let's Encrypt HTTPS for {$NASEER_DOMAIN}
+# ==============================================================================
+
+{
+    email {$NASEER_ACME_EMAIL:ops@example.com}
+    servers {
+        protocols h1 h2 h3
+    }
+}
+
+{$NASEER_DOMAIN:localhost} {
+    encode zstd gzip
+
+    # Allow large CAD/Mesh/Portable Archive uploads (.STEP, .STL, .naseer.zip)
+    request_body {
+        max_size 250MB
+    }
+
+    # Commercial HTTP Security Headers
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        -Server
+    }
+
+    # Explicit zero-buffering SSE proxy for live simulation/study log streaming
+    @sse_stream path /api/jobs/*/stream
+    handle @sse_stream {
+        reverse_proxy api:8000 {
+            flush_interval -1
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+            transport http {
+                read_timeout 0
+                write_timeout 0
+            }
+        }
+    }
+
+    # Forward all REST API and Prometheus metrics traffic to FastAPI
+    handle /api/* {
+        reverse_proxy api:8000 {
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+            transport http {
+                read_timeout 420s
+                write_timeout 420s
+            }
+        }
+    }
+
+    # Serve pre-built Vite SPA static assets with client-side fallback
+    handle {
+        root * /srv/frontend
+        try_files {path} /index.html
+        file_server
+    }
+}
