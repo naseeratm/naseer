@@ -23,3 +23,5 @@ jobs/
 audit_bundle/
 public/assets/aistudio/
 
+
+!.env.production.example
