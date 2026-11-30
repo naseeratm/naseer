@@ -20,6 +20,7 @@ import {
   Download,
   RotateCcw,
   Sparkles,
+  Target,
 } from 'lucide-react';
 import {
   BoundaryCondition,
@@ -75,7 +76,7 @@ export interface MeshPreviewSummary {
   patches?: Array<{ id: string; name: string; dim?: number }>;
 }
 
-export type PanelDocument = 'overview' | 'contours' | 'mesh' | 'validation' | 'tables' | 'report' | 'physics_ai';
+export type PanelDocument = 'overview' | 'contours' | 'mesh' | 'validation' | 'tables' | 'report' | 'physics_ai' | 'optimization';
 
 export interface PropertiesPanelActions {
   importModel: () => void;
@@ -1657,6 +1658,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           )}
           <ActionButton icon={<Palette className="h-3.5 w-3.5" />} label={t.contoursVectors} onClick={() => actions.openDocument('contours')} />
           <ActionButton icon={<Sparkles className="h-3.5 w-3.5 text-sky-400" />} label="Physics-AI Surrogate (GP + UQ)" onClick={() => actions.openDocument('physics_ai')} />
+          <ActionButton icon={<Target className="h-3.5 w-3.5 text-emerald-400" />} label="Design Optimization (Pareto + Adjoint)" onClick={() => actions.openDocument('optimization')} />
           <ActionButton icon={<ShieldCheck className="h-3.5 w-3.5" />} label={t.validationVv20} onClick={() => actions.openDocument('validation')} />
           <ActionButton icon={<TableIcon className="h-3.5 w-3.5" />} label={t.dataTables} onClick={() => actions.openDocument('tables')} />
           <ActionButton icon={<FileText className="h-3.5 w-3.5" />} label={t.certifiedReport} onClick={() => actions.openDocument('report')} />

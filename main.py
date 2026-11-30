@@ -33,6 +33,8 @@ from backend.cad_occ import (
     inspect_cad_assembly,
     prepare_multibody_assembly,
 )
+from backend.adjoint_optimizer import AdjointSolverError, probe_adjoint_capability
+from backend.design_optimizer import DesignOptimizationService, HAS_OPTUNA, OptimizationError
 from backend.file_parser import parse_engineering_file
 from backend.enterprise_saas_store import EnterpriseSaaSStore, SaaSStoreError
 from backend.physics_ai_surrogate import PhysicsAISurrogateService, SurrogateError
@@ -78,6 +80,11 @@ object_storage = ObjectStorageService()
 project_store = ProjectStoreService(job_repository.engine, object_storage=object_storage)
 saas_store = EnterpriseSaaSStore(job_repository.engine)
 surrogate_service = PhysicsAISurrogateService(job_repository.engine, job_repository=job_repository)
+optimization_service = DesignOptimizationService(
+    job_repository.engine,
+    job_repository=job_repository,
+    surrogate_service=surrogate_service,
+)
 
 app = FastAPI(title="NASEER Universal CAE Engine API")
 
@@ -510,6 +517,22 @@ async def surrogate_error_handler(request: Request, exc: SurrogateError):
     )
 
 
+@app.exception_handler(OptimizationError)
+async def optimization_error_handler(request: Request, exc: OptimizationError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"success": False, "code": exc.code, "error": exc.detail},
+    )
+
+
+@app.exception_handler(AdjointSolverError)
+async def adjoint_solver_error_handler(request: Request, exc: AdjointSolverError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"success": False, "code": exc.code, "error": exc.detail},
+    )
+
+
 def _actor_workspace(actor: Dict[str, Any]) -> str:
     return str(actor.get("workspace_id") or "ws-default").strip() or "ws-default"
 
@@ -696,6 +719,14 @@ def _inspect_celery_cluster() -> Dict[str, Any]:
         "active_tasks_count": active_tasks_count,
         "queued_tasks_count": queued_tasks_count,
         "solvers": worker_solvers,
+        "adjoint_optimisation_ready": bool(
+            worker_solvers.get("adjoint_optimisation_ready")
+            or (
+                isinstance(worker_solvers.get("openfoam_adjoint_optimisation"), dict)
+                and worker_solvers["openfoam_adjoint_optimisation"].get("available")
+            )
+        ),
+        "optuna_available": HAS_OPTUNA,
     }
 
 
@@ -3320,6 +3351,371 @@ def augment_surrogate_with_verification(model_id: str, verification_id: str, htt
             "sample_count": res["model"]["sample_count"],
             "new_sha256": res["model"]["sha256"],
         },
+        ip_address=client_ip,
+    )
+    return {"success": True, **res}
+
+
+# ---------------------------------------------------------
+# 11. Bayesian Multi-Objective Design Optimization & OpenFOAM Adjoint Engine
+# ---------------------------------------------------------
+class DesignVariableSpec(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+    min: float
+    max: float
+    unit: str = Field(default="", max_length=32)
+
+
+class ObjectiveSpec(BaseModel):
+    metric: str = Field(..., min_length=1, max_length=128)
+    direction: str = Field(default="minimize", pattern="^(minimize|maximize)$")
+    weight: float = Field(default=1.0, gt=0.0)
+
+
+class ConstraintSpec(BaseModel):
+    metric: str = Field(..., min_length=1, max_length=128)
+    operator: str = Field(..., pattern="^(<=|>=)$")
+    threshold: float
+
+
+class OptimizationStudyCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    mode: str = Field(default="surrogate_guided", pattern="^(bayesian_docker|surrogate_guided)$")
+    algorithm: str = Field(default="gp_ei", pattern="^(gp_ei|gp_ucb|parego_pareto|optuna_tpe)$")
+    surrogate_model_id: Optional[str] = Field(default=None, max_length=64)
+    project_id: Optional[str] = Field(default=None, max_length=128)
+    design_variables: List[DesignVariableSpec] = Field(..., min_length=1, max_length=16)
+    objectives: List[ObjectiveSpec] = Field(..., min_length=1, max_length=2)
+    constraints: List[ConstraintSpec] = Field(default_factory=list, max_length=16)
+    max_trials: int = Field(default=12, ge=4, le=100)
+    base_payload: Optional[Dict[str, Any]] = None
+
+
+class AdjointOptimizationRequest(BaseModel):
+    name: str = Field(default="OpenFOAM Adjoint Sensitivity Study", min_length=1, max_length=200)
+    project_id: Optional[str] = Field(default=None, max_length=128)
+    objective_type: str = Field(default="PtLoss", pattern="^(PtLoss|drag)$")
+    manager_mode: str = Field(default="singleRun", pattern="^(singleRun|steadyOptimisation)$")
+    domain_length: float = Field(default=1.0, gt=0.01, le=50.0)
+    domain_height: float = Field(default=0.3, gt=0.01, le=20.0)
+    domain_depth: float = Field(default=0.05, gt=0.001, le=10.0)
+    inlet_velocity: float = Field(default=0.5, gt=0.0, le=100.0)
+    kinematic_viscosity: float = Field(default=1.5e-4, gt=1e-7, le=1.0)
+    nx: int = Field(default=40, ge=10, le=200)
+    ny: int = Field(default=20, ge=8, le=120)
+    nz: int = Field(default=1, ge=1, le=40)
+    n_primal_iters: int = Field(default=120, ge=10, le=3000)
+    n_adjoint_iters: int = Field(default=120, ge=10, le=3000)
+    n_design_cycles: int = Field(default=3, ge=1, le=30)
+    step_size: float = Field(default=0.05, gt=1e-4, le=1.0)
+
+
+class VerifyBestTrialRequest(BaseModel):
+    trial_id: Optional[str] = Field(default=None, max_length=64)
+    base_payload: Optional[Dict[str, Any]] = None
+    execution_mode: str = Field(default="celery", pattern="^(celery|direct)$")
+
+
+@app.get("/api/optimization/studies")
+def list_optimization_studies(http_request: Request, project_id: Optional[str] = None):
+    """Viewer+: List Bayesian & Adjoint optimization studies strictly inside caller's workspace."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    studies = optimization_service.list_studies(ws_id, project_id=project_id)
+    return {"success": True, "workspace_id": ws_id, "studies": studies}
+
+
+@app.post("/api/optimization/studies")
+def create_and_run_optimization_study(body: OptimizationStudyCreateRequest, http_request: Request):
+    """Engineer+: Create and execute a Bayesian Docker (async 202) or Surrogate-Guided (fast 201) study."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+
+    base_payload = dict(body.base_payload) if isinstance(body.base_payload, dict) else {}
+    if base_payload:
+        _validate_request_cad_paths(base_payload)
+
+    if body.mode == "surrogate_guided":
+        study = optimization_service.create_study(
+            workspace_id=ws_id,
+            actor_email=actor["email"],
+            name=body.name,
+            mode="surrogate_guided",
+            algorithm=body.algorithm,
+            design_variables=[v.model_dump() for v in body.design_variables],
+            objectives=[o.model_dump() for o in body.objectives],
+            constraints=[c.model_dump() for c in body.constraints],
+            max_trials=body.max_trials,
+            surrogate_model_id=body.surrogate_model_id,
+            project_id=body.project_id,
+            base_payload=base_payload,
+        )
+        completed = optimization_service.run_surrogate_guided_study(
+            workspace_id=ws_id,
+            study_id=study["id"],
+        )
+        security_service.record_audit(
+            actor_email=actor["email"],
+            actor_role=actor["role"],
+            workspace_id=ws_id,
+            action="optimization.surrogate_study",
+            resource=f"optimization:{study['id']}",
+            status="allowed",
+            detail={
+                "algorithm": body.algorithm,
+                "surrogate_model_id": body.surrogate_model_id,
+                "max_trials": body.max_trials,
+                "best_trial_id": completed.get("best_trial_id"),
+            },
+            ip_address=client_ip,
+        )
+        return JSONResponse(status_code=status.HTTP_201_CREATED, content={"success": True, "study": completed})
+
+    # Real Bayesian Docker optimization (async Celery task, enforces compute allowance)
+    saas_store.check_compute_allowance(ws_id)
+    task_id = str(uuid.uuid4())
+    study = optimization_service.create_study(
+        workspace_id=ws_id,
+        actor_email=actor["email"],
+        name=body.name,
+        mode="bayesian_docker",
+        algorithm=body.algorithm,
+        design_variables=[v.model_dump() for v in body.design_variables],
+        objectives=[o.model_dump() for o in body.objectives],
+        constraints=[c.model_dump() for c in body.constraints],
+        max_trials=body.max_trials,
+        project_id=body.project_id,
+        task_id=task_id,
+        base_payload=base_payload,
+    )
+    job_repository.create(
+        task_id,
+        {
+            "workspace_id": ws_id,
+            "project_id": body.project_id or "",
+            "action": "bayesian_optimization",
+            "study_id": study["id"],
+            "physics_type": str(base_payload.get("simulation_type") or base_payload.get("physics_type") or "CFD"),
+            "status": "QUEUED",
+        },
+    )
+    try:
+        celery_app.send_task(
+            "universal_dispatcher.run_optimization_study_task",
+            args=[ws_id, study["id"]],
+            kwargs={},
+            task_id=task_id,
+        )
+    except Exception as exc:
+        optimization_service.mark_study_failed(ws_id, study["id"], str(exc))
+        job_repository.update(task_id, status="FAILED", error=str(exc))
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"success": False, "code": "BROKER_UNAVAILABLE", "error": str(exc)},
+        )
+
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="optimization.bayesian_docker",
+        resource=f"optimization:{study['id']}",
+        status="allowed",
+        detail={"task_id": task_id, "algorithm": body.algorithm, "max_trials": body.max_trials},
+        ip_address=client_ip,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content={"success": True, "study_id": study["id"], "task_id": task_id, "study": study, "status": "QUEUED"},
+    )
+
+
+@app.post("/api/optimization/adjoint")
+def run_adjoint_optimization(body: AdjointOptimizationRequest, http_request: Request):
+    """Engineer+: Dispatch real async OpenFOAM v2406 adjointOptimisationFoam topology/sensitivity job."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    saas_store.check_compute_allowance(ws_id)
+
+    cluster = _inspect_celery_cluster()
+    if not cluster.get("adjoint_optimisation_ready"):
+        local_adj = probe_adjoint_capability()
+        if not local_adj.get("adjoint_optimisation_ready"):
+            raise AdjointSolverError(
+                503,
+                "ADJOINT_SOLVER_UNAVAILABLE",
+                "OpenFOAM `adjointOptimisationFoam` is not available on active worker nodes.",
+            )
+
+    task_id = str(uuid.uuid4())
+    cfg = body.model_dump()
+    study = optimization_service.create_study(
+        workspace_id=ws_id,
+        actor_email=actor["email"],
+        name=body.name,
+        mode="adjoint_openfoam",
+        algorithm="adjoint_topology",
+        design_variables=[],
+        objectives=[{"metric": body.objective_type, "direction": "minimize", "weight": 1.0}],
+        constraints=[],
+        max_trials=body.n_design_cycles,
+        project_id=body.project_id,
+        task_id=task_id,
+        base_payload=cfg,
+    )
+    job_repository.create(
+        task_id,
+        {
+            "workspace_id": ws_id,
+            "project_id": body.project_id or "",
+            "action": "adjoint_openfoam",
+            "study_id": study["id"],
+            "physics_type": "adjoint_openfoam",
+            "solver": "adjointOptimisationFoam",
+            "status": "QUEUED",
+        },
+    )
+    try:
+        celery_app.send_task(
+            "universal_dispatcher.run_adjoint_optimization_task",
+            args=[ws_id, study["id"], cfg],
+            kwargs={},
+            task_id=task_id,
+        )
+    except Exception as exc:
+        optimization_service.mark_study_failed(ws_id, study["id"], str(exc))
+        job_repository.update(task_id, status="FAILED", error=str(exc))
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"success": False, "code": "BROKER_UNAVAILABLE", "error": str(exc)},
+        )
+
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="optimization.adjoint_openfoam",
+        resource=f"optimization:{study['id']}",
+        status="allowed",
+        detail={"task_id": task_id, "objective_type": body.objective_type, "manager_mode": body.manager_mode},
+        ip_address=client_ip,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content={"success": True, "study_id": study["id"], "task_id": task_id, "study": study, "status": "QUEUED"},
+    )
+
+
+@app.get("/api/optimization/studies/{study_id}")
+def get_optimization_study_detail(study_id: str, http_request: Request):
+    """Viewer+: Fetch full optimization study details, trials ledger, convergence history, and Pareto frontier."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    study = optimization_service.get_study(ws_id, study_id)
+    return {"success": True, "study": study}
+
+
+@app.post("/api/optimization/studies/{study_id}/verify-best")
+def verify_best_optimization_trial(study_id: str, body: VerifyBestTrialRequest, http_request: Request):
+    """Engineer+: Dispatch a REAL workspace-scoped Docker solver simulation for the optimal design point."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    saas_store.check_compute_allowance(ws_id)
+
+    study, trial = optimization_service.prepare_verify_best_trial(ws_id, study_id, trial_id=body.trial_id)
+    merged_payload: Dict[str, Any] = {}
+    base_from_study = (study.get("summary") or {}).get("base_payload")
+    if isinstance(base_from_study, dict):
+        merged_payload.update(base_from_study)
+    if study.get("surrogate_model_id"):
+        try:
+            sm = surrogate_service.get_model(ws_id, str(study["surrogate_model_id"]))
+            t_ids = sm.get("training_task_ids") or []
+            if t_ids:
+                ref_job = _repo_get_job(str(t_ids[-1]), workspace_id=ws_id)
+                if ref_job and isinstance(ref_job.get("payload"), dict):
+                    merged_payload = {**ref_job["payload"], **merged_payload}
+        except SurrogateError:
+            pass
+    if isinstance(body.base_payload, dict):
+        merged_payload.update(body.base_payload)
+
+    merged_payload.setdefault("simulation_type", "CFD_Incompressible")
+    merged_payload["execution_mode"] = body.execution_mode
+    merged_payload["workspace_id"] = ws_id
+    merged_payload["actor_email"] = actor["email"]
+    if study.get("project_id") and not merged_payload.get("project_id"):
+        merged_payload["project_id"] = study["project_id"]
+
+    trial_params = trial.get("parameters") or {}
+    for fname, fval in trial_params.items():
+        merged_payload[fname] = fval
+        mapped = _SURROGATE_PARAM_TO_SOLVER_KEY.get(fname)
+        if mapped:
+            merged_payload[mapped] = fval
+    merged_payload["parameters"] = dict(trial_params)
+
+    _validate_request_cad_paths(merged_payload)
+    physics_type = classify_physics(merged_payload)
+    merged_payload["physics_type"] = physics_type
+    task_id = str(uuid.uuid4())
+    job_repository.create(task_id, merged_payload)
+    updated_trial = optimization_service.link_trial_verification_task(ws_id, study_id, trial["id"], task_id)
+
+    try:
+        celery_app.send_task(
+            "universal_dispatcher.run_simulation",
+            args=[merged_payload],
+            kwargs={},
+            task_id=task_id,
+        )
+    except Exception as exc:
+        job_repository.update(task_id, status="FAILED", error=str(exc))
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"success": False, "code": "BROKER_UNAVAILABLE", "error": str(exc)},
+        )
+
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="optimization.verify_best",
+        resource=f"optimization:{study_id}:trial:{trial['id']}:job:{task_id}",
+        status="allowed",
+        detail={"physics_type": physics_type},
+        ip_address=client_ip,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content={
+            "success": True,
+            "study_id": study_id,
+            "trial_id": trial["id"],
+            "task_id": task_id,
+            "trial": updated_trial,
+            "status": "QUEUED",
+        },
+    )
+
+
+@app.delete("/api/optimization/studies/{study_id}")
+def delete_optimization_study(study_id: str, http_request: Request):
+    """Engineer+: Delete an optimization study and its trials strictly within caller's workspace."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    res = optimization_service.delete_study(ws_id, study_id)
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="optimization.delete",
+        resource=f"optimization:{study_id}",
+        status="allowed",
         ip_address=client_ip,
     )
     return {"success": True, **res}

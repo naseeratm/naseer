@@ -25,6 +25,7 @@ import {
   FlaskConical,
   Download,
   Sparkles,
+  Target,
 } from 'lucide-react';
 import {
   ThesisProject,
@@ -118,11 +119,10 @@ const MaterialsDatabaseModal = React.lazy(() =>
 const ParametricSweepTool = React.lazy(() =>
   import('./components/ParametricSweepTool').then((m) => ({ default: m.ParametricSweepTool })),
 );
-const PhysicsAiTab = React.lazy(() =>
-  import('./components/PhysicsAiTab').then((m) => ({ default: m.PhysicsAiTab })),
-);
+const PhysicsAiTab = React.lazy(() => import('./components/PhysicsAiTab').then((m) => ({ default: m.PhysicsAiTab })));
+const OptimizationTab = React.lazy(() => import('./components/OptimizationTab').then((m) => ({ default: m.OptimizationTab })));
 
-export type TabType = 'report' | 'contours' | 'mesh' | 'validation' | 'tables' | 'overview' | 'wizard' | 'physics_ai';
+export type TabType = 'report' | 'contours' | 'mesh' | 'validation' | 'tables' | 'overview' | 'wizard' | 'physics_ai' | 'optimization';
 
 const parseNumericProperty = (raw: unknown): number | null => {
   if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
@@ -143,6 +143,7 @@ const DOCUMENT_TITLES: Record<TabType, string> = {
   tables: 'Data Tables',
   report: 'Certified Engineering Report',
   physics_ai: 'Physics-AI Surrogate (GP + UQ)',
+  optimization: 'Design Optimization (Bayesian Pareto + Adjoint)',
 };
 
 const VIEWPORT_TITLES: Record<WorkflowStep, string> = {
@@ -768,12 +769,8 @@ export default function App() {
         icon: <FileText className="h-3.5 w-3.5" />,
         onClick: () => openDocument('report'),
       },
-      {
-        id: 'physics_ai',
-        label: 'Physics-AI Surrogate',
-        icon: <Sparkles className="h-3.5 w-3.5 text-sky-400" />,
-        onClick: () => openDocument('physics_ai'),
-      },
+      { id: 'physics_ai', label: 'Physics-AI Surrogate', icon: <Sparkles className="h-3.5 w-3.5 text-sky-400" />, onClick: () => openDocument('physics_ai') },
+      { id: 'optimization', label: 'Design Optimization', icon: <Target className="h-3.5 w-3.5 text-emerald-400" />, onClick: () => openDocument('optimization') },
     ],
   };
 
@@ -882,9 +879,15 @@ export default function App() {
           icon: <Sparkles className="h-3.5 w-3.5 text-sky-400" />,
           onClick: () => openDocument('physics_ai'),
           disabled: !hasProject,
-          title: hasProject
-            ? 'Train exact Gaussian Process / Kriging surrogates from real workspace runs with UQ & Docker verification'
-            : 'Open a project to launch Physics-AI Surrogate Studio',
+          title: 'Train exact Gaussian Process / Kriging surrogates from real workspace runs with UQ & Docker verification',
+        },
+        {
+          id: 'optimization',
+          label: 'Design Optimization (Pareto + Adjoint)',
+          icon: <Target className="h-3.5 w-3.5 text-emerald-400" />,
+          onClick: () => openDocument('optimization'),
+          disabled: !hasProject,
+          title: 'Bayesian GP-EI/ParEGO multi-objective Pareto optimization & OpenFOAM adjointOptimisationFoam',
         },
       ],
     },
@@ -1234,14 +1237,27 @@ export default function App() {
                                   )}
 
                                   {activeTab === 'physics_ai' && (
-                                    <div dir="ltr">
-                                      <PhysicsAiTab
-                                        project={currentProject}
-                                        readOnly={isViewer}
-                                        onOpenParametricSweep={() => setIsParametricSweepOpen(true)}
-                                        onNotify={notify}
-                                      />
-                                    </div>
+                                    <div dir="ltr"><PhysicsAiTab project={currentProject} readOnly={isViewer} onOpenParametricSweep={() => setIsParametricSweepOpen(true)} onNotify={notify} /></div>
+                                  )}
+                                  {activeTab === 'optimization' && (
+                                    <OptimizationTab
+                                      project={currentProject}
+                                      readOnly={isViewer}
+                                      onNotify={notify}
+                                      onApplyDesignParameters={(params) => {
+                                        setSimulationInputs((prev) => ({
+                                          ...prev,
+                                          ...(params.inlet_velocity !== undefined ? { velocity: String(params.inlet_velocity) } : {}),
+                                          ...(params.heat_flux !== undefined ? { heatFlux: String(params.heat_flux) } : {}),
+                                          ...(params.ambient_temp !== undefined ? { temperature: String(params.ambient_temp) } : {}),
+                                          ...(params.domain_length !== undefined ? { widthX: String(params.domain_length) } : {}),
+                                          ...(params.domain_height !== undefined ? { heightY: String(params.domain_height) } : {}),
+                                          ...(params.applied_force !== undefined ? { force: String(params.applied_force) } : {}),
+                                        }));
+                                        setDocumentOpen(false);
+                                        notify('Applied optimal design parameters to active project inputs.', 3200);
+                                      }}
+                                    />
                                   )}
                                 </Suspense>
                               </ErrorBoundary>

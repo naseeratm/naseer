@@ -1529,6 +1529,15 @@ def probe_worker_capabilities() -> Dict[str, Any]:
             caps.update(coupling_caps)
     except Exception:
         pass
+    try:
+        from backend.adjoint_optimizer import probe_adjoint_capability
+
+        adj_caps = probe_adjoint_capability()
+        if isinstance(adj_caps, dict):
+            caps.update(adj_caps)
+    except Exception:
+        caps.setdefault("openfoam_adjoint_optimisation", {"available": False, "path": None, "version": None})
+        caps.setdefault("adjoint_optimisation_ready", False)
     return caps
 
 
@@ -7509,6 +7518,120 @@ def cad_prepare_multibody_task(payload: Dict[str, Any]) -> Dict[str, Any]:
         conformal_cht=bool(payload.get("conformal_cht", True)),
         unit_override=payload.get("unit_override") or payload.get("cad_unit_override"),
     )
+
+
+@celery_app.task(
+    name="universal_dispatcher.run_optimization_study_task",
+    bind=True,
+    soft_time_limit=3600,
+    time_limit=3900,
+)
+def run_optimization_study_task(self, workspace_id: str, study_id: str) -> Dict[str, Any]:
+    """Execute a multi-trial Bayesian Design Optimization study using REAL solver runs per trial."""
+    _ensure_app_root_on_sys_path()
+    from backend.design_optimizer import DesignOptimizationService
+    from backend.physics_ai_surrogate import _extract_numeric_outputs_from_result
+
+    task_id = getattr(getattr(self, "request", None), "id", None)
+    repo = _job_repository()
+    if repo is None:
+        return {"status": "FAILED", "error": "JobRepository unavailable in worker."}
+
+    opt_service = DesignOptimizationService(repo.engine, job_repository=repo)
+    _record_job_state(task_id, "RUNNING", progress=5, logs=[f"Starting Bayesian Docker optimization study {study_id}"])
+
+    def _is_cancelled() -> bool:
+        if not task_id:
+            return False
+        try:
+            rec = repo.get(task_id, workspace_id=workspace_id)
+            return bool(rec and str(rec.get("status", "")).upper() == "CANCELLED")
+        except Exception:
+            return False
+
+    def _progress(pct: int, msg: str) -> None:
+        _record_job_state(task_id, "RUNNING", progress=pct, logs=[msg])
+
+    def _real_solver_evaluator(trial_payload: Dict[str, Any], trial_num: int) -> Tuple[Dict[str, float], Optional[str]]:
+        sub_task_id = f"{study_id}-t{trial_num:02d}-{uuid.uuid4().hex[:6]}"
+        run_payload = {
+            **trial_payload,
+            "workspace_id": workspace_id,
+            "execution_mode": "direct",
+            "task_id": sub_task_id,
+        }
+        repo.create(sub_task_id, {**run_payload, "status": "RUNNING", "progress": 5})
+        try:
+            res = execute_simulation(run_payload)
+            if not isinstance(res, dict) or str(res.get("status", "")).upper() in ("ERROR", "FAILED"):
+                err_txt = str((res or {}).get("error") or "Solver returned error status")
+                repo.update(sub_task_id, status="FAILED", progress=100, error=err_txt, result=res)
+                raise RuntimeError(err_txt)
+            repo.update(sub_task_id, status="COMPLETED", progress=100, result=res)
+            extracted = _extract_numeric_outputs_from_result(res)
+            return extracted, sub_task_id
+        except Exception as exc:
+            repo.update(sub_task_id, status="FAILED", progress=100, error=str(exc))
+            raise
+
+    try:
+        study = opt_service.run_bayesian_docker_study(
+            workspace_id=workspace_id,
+            study_id=study_id,
+            evaluator=_real_solver_evaluator,
+            is_cancelled=_is_cancelled,
+            progress_callback=_progress,
+        )
+        final_status = str(study.get("status") or "COMPLETED").upper()
+        _record_job_state(
+            task_id,
+            final_status,
+            progress=100,
+            result={"study_id": study_id, "status": final_status, "best_trial_id": study.get("best_trial_id")},
+        )
+        return study
+    except Exception as exc:
+        opt_service.mark_study_failed(workspace_id, study_id, str(exc))
+        _record_job_state(task_id, "FAILED", progress=100, error=str(exc))
+        return {"status": "FAILED", "study_id": study_id, "error": str(exc)}
+
+
+@celery_app.task(
+    name="universal_dispatcher.run_adjoint_optimization_task",
+    bind=True,
+    soft_time_limit=1800,
+    time_limit=2100,
+)
+def run_adjoint_optimization_task(self, workspace_id: str, study_id: str, config: Dict[str, Any]) -> Dict[str, Any]:
+    """Execute a REAL OpenFOAM v2406 adjointOptimisationFoam topology/sensitivity run."""
+    _ensure_app_root_on_sys_path()
+    from backend.adjoint_optimizer import run_openfoam_adjoint_optimization
+    from backend.design_optimizer import DesignOptimizationService
+
+    task_id = getattr(getattr(self, "request", None), "id", None) or f"adj-{uuid.uuid4().hex[:10]}"
+    repo = _job_repository()
+    opt_service = DesignOptimizationService(repo.engine, job_repository=repo) if repo is not None else None
+    _record_job_state(task_id, "RUNNING", progress=5, logs=["Launching OpenFOAM v2406 adjointOptimisationFoam"])
+
+    def _progress(pct: int, msg: str) -> None:
+        _record_job_state(task_id, "RUNNING", progress=pct, logs=[msg])
+
+    try:
+        result = run_openfoam_adjoint_optimization({**config, "task_id": task_id}, progress_callback=_progress)
+        if opt_service is not None:
+            opt_service.record_adjoint_study_result(
+                workspace_id=workspace_id,
+                study_id=study_id,
+                task_id=task_id,
+                adjoint_result=result,
+            )
+        _record_job_state(task_id, "COMPLETED", progress=100, result=result)
+        return result
+    except Exception as exc:
+        if opt_service is not None:
+            opt_service.mark_study_failed(workspace_id, study_id, str(exc))
+        _record_job_state(task_id, "FAILED", progress=100, error=str(exc))
+        return {"status": "FAILED", "study_id": study_id, "error": str(exc)}
 
 
 if task_prerun is not None:
