@@ -60,6 +60,31 @@ export interface StudioTranslations {
   projectsHubSubtitle: string;
   workspaceStorageQuota: string;
   projectsCountSuffix: string;
+  // Directive UI/UX Polish & Bilingual Parity keys
+  simulationTreeTitle: string;
+  simulationTreeFooter: string;
+  simulationTreeEmptyFooter: string;
+  aiOptimizationSection: string;
+  physicsAiShort: string;
+  designOptShort: string;
+  consoleLogs: string;
+  consoleConvergence: string;
+  consoleErrors: string;
+  diagnoseAndFix: string;
+  resumeLatestTime: string;
+  badgeRequiresProject: string;
+  badgeReadOnly: string;
+  badgeRunRequired: string;
+  telemetryOfflineMsg: string;
+  noActiveProject: string;
+  documentTitles: Record<
+    'overview' | 'wizard' | 'contours' | 'mesh' | 'validation' | 'tables' | 'report' | 'physics_ai' | 'optimization',
+    string
+  >;
+  viewportTitles: Record<
+    'geometry' | 'mesh' | 'physics' | 'boundaries' | 'contacts' | 'solution' | 'post',
+    string
+  >;
 }
 
 export const STUDIO_I18N: Record<StudioLocale, StudioTranslations> = {
@@ -119,6 +144,42 @@ export const STUDIO_I18N: Record<StudioLocale, StudioTranslations> = {
     projectsHubSubtitle: 'Multi-tenant database persistence · Non-destructive revision lineage · SHA-256 signed .naseer.zip bundles',
     workspaceStorageQuota: 'Workspace Storage Quota',
     projectsCountSuffix: 'projects',
+    simulationTreeTitle: 'Simulation Tree',
+    simulationTreeFooter: 'NASEER CAE Workflow Tree · Click any node or BC patch to inspect.',
+    simulationTreeEmptyFooter: 'Open or create a project to begin.',
+    aiOptimizationSection: 'AI & Optimization',
+    physicsAiShort: 'Physics-AI Surrogate (GP + UQ)',
+    designOptShort: 'Design Optimization (Pareto + Adjoint)',
+    consoleLogs: 'Solver Logs',
+    consoleConvergence: 'Convergence Charts',
+    consoleErrors: 'Errors/Warnings',
+    diagnoseAndFix: 'Diagnose & Fix',
+    resumeLatestTime: 'Resume (latestTime)',
+    badgeRequiresProject: 'Requires Project',
+    badgeReadOnly: 'Read-Only',
+    badgeRunRequired: 'Run Required',
+    telemetryOfflineMsg: 'Docker Telemetry (:8000) offline — Zero-Mock policy suppresses synthetic CPU/RAM figures.',
+    noActiveProject: 'No active project',
+    documentTitles: {
+      overview: 'Solver Setup Workbench',
+      wizard: 'Internal Duct, Nanofluid & Parametric Wizard',
+      contours: 'Contours & Vectors',
+      mesh: 'Mesh Study (GCI)',
+      validation: 'Validation (ASME V&V 20)',
+      tables: 'Data Tables',
+      report: 'Certified Engineering Report',
+      physics_ai: 'Physics-AI Surrogate (GP + UQ)',
+      optimization: 'Design Optimization (Bayesian Pareto + Adjoint)',
+    },
+    viewportTitles: {
+      geometry: 'Geometry',
+      mesh: 'Mesh & Sizing Preview',
+      physics: 'Physics & Materials',
+      boundaries: 'Boundary Conditions',
+      contacts: 'Contacts & Interfaces',
+      solution: 'Solution Controls',
+      post: 'Results & Post-Processing',
+    },
   },
   ar: {
     menuProject: 'المشروع',
@@ -176,5 +237,41 @@ export const STUDIO_I18N: Record<StudioLocale, StudioTranslations> = {
     projectsHubSubtitle: 'حفظ مؤسسي متعدد المستأجرين في قاعدة البيانات + تتبع الإصدارات غير التدميري + حزم .naseer.zip الموقّعة بـ SHA-256',
     workspaceStorageQuota: 'حصة تخزين مساحة العمل',
     projectsCountSuffix: 'مشروع',
+    simulationTreeTitle: 'شجرة المحاكاة',
+    simulationTreeFooter: 'شجرة سير عمل NASEER CAE · انقر على أي عقدة أو شرط حدي للفحص.',
+    simulationTreeEmptyFooter: 'افتح أو أنشئ مشروعاً هندسياً للبدء.',
+    aiOptimizationSection: 'الذكاء الفيزيائي والتحسين',
+    physicsAiShort: 'البديل الفيزيائي Physics-AI (GP + UQ)',
+    designOptShort: 'تحسين التصميم (Pareto + Adjoint)',
+    consoleLogs: 'سجلات المحلل',
+    consoleConvergence: 'منحنيات التقارب',
+    consoleErrors: 'الأخطاء والتحذيرات',
+    diagnoseAndFix: 'تشخيص وإصلاح',
+    resumeLatestTime: 'استئناف (latestTime)',
+    badgeRequiresProject: 'يتطلب مشروعاً',
+    badgeReadOnly: 'للقراءة فقط',
+    badgeRunRequired: 'يتطلب تشغيلاً',
+    telemetryOfflineMsg: 'Docker Telemetry (:8000) غير متصل — سياسة Zero-Mock تمنع عرض أي نسب وهمية للمعالج أو الذاكرة.',
+    noActiveProject: 'لا يوجد مشروع نشط',
+    documentTitles: {
+      overview: 'منصة إعداد المحلل',
+      wizard: 'معالج القنوات والموائع النانوية والدراسة البارامترية',
+      contours: 'الكنتور والمتجهات ثلاثية الأبعاد',
+      mesh: 'دراسة استقلالية الشبكة (GCI)',
+      validation: 'التحقق القياسي (ASME V&V 20)',
+      tables: 'جداول البيانات الرقمية',
+      report: 'التقرير الهندسي المعتمد',
+      physics_ai: 'نموذج Physics-AI البديل (GP + UQ)',
+      optimization: 'تحسين التصميم متعدد الأهداف (Pareto + Adjoint)',
+    },
+    viewportTitles: {
+      geometry: 'الهندسة ثلاثية الأبعاد',
+      mesh: 'معاينة الشبكة والتحجيم',
+      physics: 'الفيزياء والمواد',
+      boundaries: 'الشروط الحدية',
+      contacts: 'التلامس والواجهات',
+      solution: 'إعدادات الحل العددي',
+      post: 'النتائج وما بعد المعالجة',
+    },
   },
 };

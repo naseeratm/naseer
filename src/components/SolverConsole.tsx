@@ -1,6 +1,7 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal, LineChart, AlertTriangle, XCircle, ChevronDown, ChevronUp, Trash2, RotateCcw, Wrench } from 'lucide-react';
 import { ConsoleIssue, ConsoleTab, JobStatus } from '../types/studio';
+import { STUDIO_I18N, StudioLocale } from '../utils/i18n';
 import { ErrorBoundary, PanelLoadingFallback } from './ErrorBoundary';
 
 const DiagnosticsModal = React.lazy(() => import('./DiagnosticsModal'));
@@ -39,6 +40,7 @@ interface SolverConsoleProps {
   issues: ConsoleIssue[];
   residualSeries?: ResidualSeries[];
   onClearIssues: () => void;
+  locale?: StudioLocale;
 }
 
 const MIN_HEIGHT = 96;
@@ -139,7 +141,9 @@ export const SolverConsole: React.FC<SolverConsoleProps> = ({
   issues,
   residualSeries = [],
   onClearIssues,
+  locale = 'en',
 }) => {
+  const tr = STUDIO_I18N[locale];
   const [height, setHeight] = useState(232);
   const [collapsed, setCollapsed] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -182,11 +186,11 @@ export const SolverConsole: React.FC<SolverConsoleProps> = ({
   };
 
   const tabs: { id: ConsoleTab; label: string; icon: React.ReactNode; badge?: React.ReactNode }[] = [
-    { id: 'logs', label: 'Solver Logs', icon: <Terminal className="h-3.5 w-3.5" /> },
-    { id: 'convergence', label: 'Convergence Charts', icon: <LineChart className="h-3.5 w-3.5" /> },
+    { id: 'logs', label: tr.consoleLogs, icon: <Terminal className="h-3.5 w-3.5" /> },
+    { id: 'convergence', label: tr.consoleConvergence, icon: <LineChart className="h-3.5 w-3.5" /> },
     {
       id: 'errors',
-      label: 'Errors/Warnings',
+      label: tr.consoleErrors,
       icon: <AlertTriangle className="h-3.5 w-3.5" />,
       badge:
         errorCount + warningCount > 0 ? (
@@ -250,7 +254,7 @@ export const SolverConsole: React.FC<SolverConsoleProps> = ({
             }`}
           >
             <Wrench className="h-3 w-3" />
-            <span>Diagnose &amp; Fix</span>
+            <span>{locale === 'ar' ? tr.diagnoseAndFix : <>Diagnose &amp; Fix</>}</span>
           </button>
         )}
         {canResumeCheckpoint && onResumeCheckpoint && (
@@ -261,7 +265,7 @@ export const SolverConsole: React.FC<SolverConsoleProps> = ({
             className="mr-1.5 inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-200 hover:bg-sky-500/20"
           >
             <RotateCcw className="h-3 w-3" />
-            <span>Resume (latestTime)</span>
+            <span>{tr.resumeLatestTime}</span>
           </button>
         )}
         {tab === 'errors' && combinedIssues.length > 0 && (

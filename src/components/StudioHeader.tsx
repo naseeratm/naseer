@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Play,
   Square,
-  Menu,
+  ChevronDown,
   Loader2,
   Box,
   Server,
@@ -12,6 +12,7 @@ import {
   Languages,
   LogOut,
   Lock,
+  Save,
 } from 'lucide-react';
 import { JobStatus } from '../types/studio';
 import type { ComputeMeteringSummary, EnterpriseSessionActor } from '../hooks/useEnterpriseSession';
@@ -23,6 +24,7 @@ export interface HeaderMenuItem {
   icon?: React.ReactNode;
   onClick: () => void;
   disabled?: boolean;
+  disabledBadge?: string;
   title?: string;
 }
 
@@ -34,6 +36,8 @@ export interface HeaderMenuGroup {
 
 interface StudioHeaderProps {
   projectTitle?: string | null;
+  hasProject?: boolean;
+  onSaveProject?: () => void;
   status: JobStatus;
   progress: number | null;
   canRun: boolean;
@@ -74,6 +78,8 @@ const STATUS_STYLES: Record<JobStatus, { label: string; dot: string; text: strin
 
 export const StudioHeader: React.FC<StudioHeaderProps> = ({
   projectTitle,
+  hasProject = Boolean(projectTitle),
+  onSaveProject,
   status,
   progress,
   canRun,
@@ -94,9 +100,9 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   onToggleLocale,
 }) => {
   const tr = STUDIO_I18N[locale];
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [clusterInfo, setClusterInfo] = useState<ClusterQuickTelemetry | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuBarRef = useRef<HTMLDivElement | null>(null);
   const isRunning = status === 'queued' || status === 'running';
   const statusStyle = STATUS_STYLES[status];
 
@@ -130,12 +136,14 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   }, [status]);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!openMenuId) return;
     const close = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
+      if (menuBarRef.current && !menuBarRef.current.contains(event.target as Node)) {
+        setOpenMenuId(null);
+      }
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMenuOpen(false);
+      if (event.key === 'Escape') setOpenMenuId(null);
     };
     document.addEventListener('mousedown', close);
     document.addEventListener('keydown', onKey);
@@ -143,80 +151,117 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
       document.removeEventListener('mousedown', close);
       document.removeEventListener('keydown', onKey);
     };
-  }, [menuOpen]);
+  }, [openMenuId]);
 
   const clusterOnline = Boolean(clusterInfo?.connected && clusterInfo.workers_online > 0);
+  const saveDisabled = !hasProject || isReadOnlyViewer || !onSaveProject;
 
   return (
-    <header className="relative z-30 flex h-11 shrink-0 items-center gap-3 border-b border-slate-800 bg-slate-950 px-3 print:hidden">
-      <button onClick={onHome} className="flex shrink-0 items-center gap-2 whitespace-nowrap pr-2 text-left" title="Back to start page">
+    <header className="relative z-30 flex h-11 shrink-0 items-center gap-2.5 border-b border-slate-800 bg-slate-950 px-3 print:hidden">
+      <button
+        type="button"
+        onClick={onHome}
+        className="flex shrink-0 items-center gap-2 whitespace-nowrap pr-1 text-left"
+        title="Back to start page"
+      >
         <span className="flex h-6 w-6 items-center justify-center rounded bg-gradient-to-br from-sky-500 to-indigo-600 shadow shadow-sky-500/30">
           <Box className="h-3.5 w-3.5 text-white" />
         </span>
-        <span className="text-[13px] font-semibold tracking-wide text-slate-100 flex items-center gap-2">
+        <span className="text-[13px] font-semibold tracking-wide text-slate-100 whitespace-nowrap">
           NASEER <span className="font-normal text-slate-400">Universal CAE Studio</span>
-          <span className="hidden xl:inline-block px-1.5 py-0.5 text-[9.5px] font-mono tracking-wider text-sky-300 bg-sky-950/70 border border-sky-800/60 rounded">Simulation & Consultancy Hub</span>
         </span>
       </button>
 
-      <div className="relative" ref={menuRef}>
-        <button
-          onClick={() => setMenuOpen((open) => !open)}
-          className={`flex h-7 items-center gap-1.5 rounded border px-2 text-[11px] font-medium transition-colors ${
-            menuOpen
-              ? 'border-sky-500/60 bg-sky-500/10 text-sky-200'
-              : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600 hover:text-white'
-          }`}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-        >
-          <Menu className="h-3.5 w-3.5" />
-          {tr.menuProject}
-        </button>
-        {menuOpen && (
-          <div
-            role="menu"
-            className="absolute left-0 top-9 z-50 max-h-[80vh] w-64 overflow-y-auto rounded-md border border-slate-700 bg-slate-900 py-1 shadow-2xl shadow-black/60"
-          >
-            {menuGroups.map((group) => (
-              <div key={group.id} className="border-b border-slate-800 py-1 last:border-b-0">
-                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  {group.label}
-                </div>
-                {group.items.map((item) => (
-                  <button
-                    key={item.id}
-                    role="menuitem"
-                    disabled={item.disabled}
-                    title={item.title || item.label}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      item.onClick();
-                    }}
-                    className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[12px] text-slate-300 hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-                  >
-                    <span className="flex items-center gap-2 truncate">
-                      <span className="flex h-4 w-4 shrink-0 items-center justify-center text-slate-400">{item.icon}</span>
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.disabled && (
-                      <span className="text-[9.5px] font-mono text-slate-500 shrink-0 bg-slate-800/80 px-1 py-0.2 rounded border border-slate-700/50">
-                        Requires Project
+      {/* Split 4-Menu Top Bar (Project | Tools | Export | Infrastructure) */}
+      <nav
+        ref={menuBarRef}
+        aria-label="Workbench menu bar"
+        className="flex shrink-0 items-center gap-1"
+      >
+        {menuGroups.map((group) => {
+          const isOpen = openMenuId === group.id;
+          return (
+            <div key={group.id} className="relative">
+              <button
+                type="button"
+                onClick={() => setOpenMenuId((prev) => (prev === group.id ? null : group.id))}
+                className={`flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  isOpen
+                    ? 'border-sky-500/60 bg-sky-500/10 text-sky-200'
+                    : 'border-transparent bg-transparent text-slate-300 hover:border-slate-700 hover:bg-slate-900 hover:text-white'
+                }`}
+                aria-haspopup="menu"
+                aria-expanded={isOpen}
+              >
+                <span>{group.label}</span>
+                <ChevronDown
+                  className={`h-3 w-3 text-slate-500 transition-transform ${isOpen ? 'rotate-180 text-sky-300' : ''}`}
+                />
+              </button>
+              {isOpen && (
+                <div
+                  role="menu"
+                  aria-label={group.label}
+                  className="absolute left-0 top-8 z-50 max-h-[75vh] w-64 overflow-y-auto rounded-md border border-slate-700 bg-slate-900 py-1 shadow-2xl shadow-black/60"
+                >
+                  {group.items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitem"
+                      disabled={item.disabled}
+                      title={item.title || item.label}
+                      onClick={() => {
+                        setOpenMenuId(null);
+                        item.onClick();
+                      }}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[12px] text-slate-300 hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="flex h-4 w-4 shrink-0 items-center justify-center text-slate-400">
+                          {item.icon}
+                        </span>
+                        <span className="truncate">{item.label}</span>
                       </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+                      {item.disabled && item.disabledBadge && (
+                        <span className="shrink-0 font-mono text-[9.5px] text-slate-500">
+                          {item.disabledBadge}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </nav>
 
-      <div className="mx-1 hidden h-5 w-px bg-slate-800 md:block" />
-      <div className="hidden min-w-0 flex-1 items-center gap-2 text-[12px] md:flex">
+      <div className="mx-0.5 hidden h-5 w-px bg-slate-800 md:block" />
+
+      {/* Active Project Title + Quick Save Revision Icon Button */}
+      <div className="hidden min-w-0 flex-1 items-center gap-1.5 text-[12px] md:flex">
         <span className="truncate text-slate-300" title={projectTitle || undefined}>
-          {projectTitle || 'No active project'}
+          {projectTitle || tr.noActiveProject}
         </span>
+        <button
+          type="button"
+          onClick={() => {
+            if (!saveDisabled && onSaveProject) onSaveProject();
+          }}
+          disabled={saveDisabled}
+          aria-label={tr.saveToLibrary}
+          title={
+            isReadOnlyViewer
+              ? tr.badgeReadOnly
+              : !hasProject
+                ? tr.badgeRequiresProject
+                : tr.saveToLibrary
+          }
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-slate-700/80 bg-slate-900 text-slate-300 transition-colors hover:border-sky-500/50 hover:text-sky-200 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-slate-700/80 disabled:hover:text-slate-300"
+        >
+          <Save className="h-3.5 w-3.5" />
+        </button>
       </div>
 
       <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap">
@@ -328,12 +373,13 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           <span className={`h-2 w-2 rounded-full ${statusStyle.dot}`} />
           <span className={`text-[11px] font-medium ${statusStyle.text}`}>{statusStyle.label}</span>
           {isRunning && typeof progress === 'number' && (
-            <span className="font-mono text-[10px] text-slate-400">{Math.round(progress)}%</span>
+            <span className="font-mono text-[10px] text-slate-400 tabular-nums">{Math.round(progress)}%</span>
           )}
         </div>
 
         <div className="flex items-center gap-1.5">
           <button
+            type="button"
             onClick={onRun}
             disabled={!canRun || isRunning || isReadOnlyViewer}
             title={
@@ -343,16 +389,17 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                   ? runDisabledReason
                   : tr.runSimulation
             }
-            className="flex h-7 items-center gap-1.5 rounded bg-gradient-to-b from-emerald-500 to-emerald-600 px-3 text-[12px] font-semibold text-white shadow shadow-emerald-900/50 ring-1 ring-emerald-400/40 transition hover:from-emerald-400 hover:to-emerald-600 active:translate-y-px disabled:cursor-not-allowed disabled:from-slate-700 disabled:to-slate-700 disabled:text-slate-400 disabled:shadow-none disabled:ring-slate-600"
+            className="flex h-7 items-center gap-1.5 rounded bg-gradient-to-b from-emerald-500 to-emerald-600 px-3 text-[12px] font-semibold text-white shadow shadow-emerald-900/50 ring-1 ring-emerald-400/40 transition hover:from-emerald-400 hover:to-emerald-600 active:translate-y-px disabled:cursor-not-allowed disabled:from-slate-700 disabled:to-slate-700 disabled:text-slate-400 disabled:shadow-none disabled:ring-slate-600 whitespace-nowrap shrink-0"
           >
             {isRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
             {tr.runSimulation}
           </button>
           <button
+            type="button"
             onClick={onCancel}
             disabled={!isRunning || isReadOnlyViewer}
             title="Cancel the running simulation"
-            className="flex h-7 items-center gap-1.5 rounded border border-red-500/40 bg-red-500/10 px-3 text-[12px] font-semibold text-red-300 transition hover:bg-red-500/20 active:translate-y-px disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-900 disabled:text-slate-600"
+            className="flex h-7 items-center gap-1.5 rounded border border-red-500/40 bg-red-500/10 px-3 text-[12px] font-semibold text-red-300 transition hover:bg-red-500/20 active:translate-y-px disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-900 disabled:text-slate-600 whitespace-nowrap shrink-0"
           >
             <Square className="h-3.5 w-3.5 fill-current" />
             {tr.cancelSimulation}

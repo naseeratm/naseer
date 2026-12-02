@@ -134,28 +134,6 @@ const parseNumericProperty = (raw: unknown): number | null => {
   return Number.isFinite(val) ? val : null;
 };
 
-const DOCUMENT_TITLES: Record<TabType, string> = {
-  overview: 'Solver Setup Workbench',
-  wizard: 'Internal Duct, Nanofluid & Parametric Wizard',
-  contours: 'Contours & Vectors',
-  mesh: 'Mesh Study (GCI)',
-  validation: 'Validation (ASME V&V 20)',
-  tables: 'Data Tables',
-  report: 'Certified Engineering Report',
-  physics_ai: 'Physics-AI Surrogate (GP + UQ)',
-  optimization: 'Design Optimization (Bayesian Pareto + Adjoint)',
-};
-
-const VIEWPORT_TITLES: Record<WorkflowStep, string> = {
-  geometry: 'Geometry',
-  mesh: 'Mesh & Sizing Preview',
-  physics: 'Physics & Materials',
-  boundaries: 'Boundary Conditions',
-  contacts: 'Contacts & Interfaces',
-  solution: 'Solution Controls',
-  post: 'Results & Post-Processing',
-};
-
 export default function App() {
   // Top-level workbench UI state
   const [locale, setLocale] = useState<StudioLocale>('en');
@@ -669,6 +647,8 @@ export default function App() {
     }
   };
 
+  const isViewer = session.isReadOnlyViewer;
+
   const stepActions: Record<WorkflowStep, TreeAction[]> = {
     geometry: [
       {
@@ -676,6 +656,8 @@ export default function App() {
         label: 'Import Model',
         icon: <Upload className="h-3.5 w-3.5" />,
         onClick: () => setIsUploadModalOpen(true),
+        disabled: isViewer,
+        title: isViewer ? t.badgeReadOnly : undefined,
       },
     ],
     mesh: [
@@ -684,6 +666,8 @@ export default function App() {
         label: 'Mesh Generator',
         icon: <Grid3X3 className="h-3.5 w-3.5" />,
         onClick: () => setIsMeshGeneratorOpen(true),
+        disabled: isViewer,
+        title: isViewer ? t.badgeReadOnly : undefined,
       },
       {
         id: 'study',
@@ -698,6 +682,8 @@ export default function App() {
         label: 'Duct & Nanofluid Wizard',
         icon: <FlaskConical className="h-3.5 w-3.5 text-emerald-400" />,
         onClick: () => openDocument('wizard'),
+        disabled: isViewer,
+        title: isViewer ? t.badgeReadOnly : undefined,
       },
       {
         id: 'setup',
@@ -716,12 +702,8 @@ export default function App() {
         label: 'Parametric Sweep',
         icon: <Sliders className="h-3.5 w-3.5" />,
         onClick: () => setIsParametricSweepOpen(true),
-      },
-      {
-        id: 'physics_ai_setup',
-        label: 'Physics-AI Surrogate',
-        icon: <Sparkles className="h-3.5 w-3.5 text-sky-400" />,
-        onClick: () => openDocument('physics_ai'),
+        disabled: isViewer,
+        title: isViewer ? t.badgeReadOnly : undefined,
       },
     ],
     boundaries: [],
@@ -766,12 +748,8 @@ export default function App() {
         icon: <FileText className="h-3.5 w-3.5" />,
         onClick: () => openDocument('report'),
       },
-      { id: 'physics_ai', label: 'Physics-AI Surrogate', icon: <Sparkles className="h-3.5 w-3.5 text-sky-400" />, onClick: () => openDocument('physics_ai') },
-      { id: 'optimization', label: 'Design Optimization', icon: <Target className="h-3.5 w-3.5 text-emerald-400" />, onClick: () => openDocument('optimization') },
     ],
   };
-
-  const isViewer = session.isReadOnlyViewer;
 
   const menuGroups: HeaderMenuGroup[] = [
     {
@@ -784,6 +762,7 @@ export default function App() {
           icon: <PlusCircle className="h-3.5 w-3.5" />,
           onClick: () => setIsNewProjectModalOpen(true),
           disabled: isViewer,
+          disabledBadge: isViewer ? t.badgeReadOnly : undefined,
           title: isViewer ? 'Read-Only Viewer role cannot create projects' : 'Create a new engineering CAE simulation project',
         },
         {
@@ -799,6 +778,7 @@ export default function App() {
           icon: <Upload className="h-3.5 w-3.5" />,
           onClick: () => setIsUploadModalOpen(true),
           disabled: isViewer,
+          disabledBadge: isViewer ? t.badgeReadOnly : undefined,
           title: isViewer ? 'Read-Only Viewer role cannot import files' : 'Import CAD geometry (.step/.stl/.iges), mesh, or solver deck',
         },
         {
@@ -807,6 +787,7 @@ export default function App() {
           icon: <Save className="h-3.5 w-3.5" />,
           onClick: workspace.handleSaveCurrentProject,
           disabled: !hasProject || isViewer,
+          disabledBadge: isViewer ? t.badgeReadOnly : !hasProject ? t.badgeRequiresProject : undefined,
           title: isViewer
             ? 'Read-Only Viewer role cannot save revisions'
             : hasProject
@@ -826,6 +807,7 @@ export default function App() {
           icon: <RotateCcw className="h-3.5 w-3.5" />,
           onClick: () => setCurrentProject(null),
           disabled: !hasProject,
+          disabledBadge: !hasProject ? t.badgeRequiresProject : undefined,
           title: hasProject ? 'Close active project and return home' : 'No active project open',
         },
       ],
@@ -840,6 +822,7 @@ export default function App() {
           icon: <FlaskConical className="h-3.5 w-3.5 text-emerald-400" />,
           onClick: () => openDocument('wizard'),
           disabled: !hasProject || isViewer,
+          disabledBadge: isViewer ? t.badgeReadOnly : !hasProject ? t.badgeRequiresProject : undefined,
           title: 'Internal duct, heat-exchanger & nanofluid parametric setup wizard',
         },
         {
@@ -848,6 +831,7 @@ export default function App() {
           icon: <Grid3X3 className="h-3.5 w-3.5" />,
           onClick: () => setIsMeshGeneratorOpen(true),
           disabled: isViewer,
+          disabledBadge: isViewer ? t.badgeReadOnly : undefined,
           title: 'Gmsh tetrahedral/hexahedral mesh generator & checkMesh quality verifier',
         },
         {
@@ -856,6 +840,7 @@ export default function App() {
           icon: <Database className="h-3.5 w-3.5" />,
           onClick: () => setIsMaterialsModalOpen(true),
           disabled: !hasProject,
+          disabledBadge: !hasProject ? t.badgeRequiresProject : undefined,
           title: hasProject
             ? 'Open ASME/ANSYS standard & workspace custom materials database'
             : 'Open a project to inspect or assign materials',
@@ -866,6 +851,7 @@ export default function App() {
           icon: <Sliders className="h-3.5 w-3.5" />,
           onClick: () => setIsParametricSweepOpen(true),
           disabled: !hasProject || isViewer,
+          disabledBadge: isViewer ? t.badgeReadOnly : !hasProject ? t.badgeRequiresProject : undefined,
           title: hasProject
             ? 'Design of Experiments (DOE) multi-case parametric sweep'
             : 'Open a project to run a parametric sweep',
@@ -876,6 +862,7 @@ export default function App() {
           icon: <Sparkles className="h-3.5 w-3.5 text-sky-400" />,
           onClick: () => openDocument('physics_ai'),
           disabled: !hasProject,
+          disabledBadge: !hasProject ? t.badgeRequiresProject : undefined,
           title: 'Train exact Gaussian Process / Kriging surrogates from real workspace runs with UQ & Docker verification',
         },
         {
@@ -884,6 +871,7 @@ export default function App() {
           icon: <Target className="h-3.5 w-3.5 text-emerald-400" />,
           onClick: () => openDocument('optimization'),
           disabled: !hasProject,
+          disabledBadge: !hasProject ? t.badgeRequiresProject : undefined,
           title: 'Bayesian GP-EI/ParEGO multi-objective Pareto optimization & OpenFOAM adjointOptimisationFoam',
         },
       ],
@@ -906,6 +894,7 @@ export default function App() {
           icon: <Download className="h-3.5 w-3.5 text-sky-400" />,
           onClick: () => activeSolverTaskId && handleDownloadSolverCase(activeSolverTaskId),
           disabled: !activeSolverTaskId,
+          disabledBadge: !activeSolverTaskId ? t.badgeRunRequired : undefined,
           title: activeSolverTaskId
             ? 'Download real solver case deck (OpenFOAM / CalculiX / Elmer / VTK / solver.log) as ZIP'
             : 'Run a solver job first to export its real case archive',
@@ -916,6 +905,7 @@ export default function App() {
           icon: <FileText className="h-3.5 w-3.5" />,
           onClick: () => runExport('word'),
           disabled: !hasCompletedRun,
+          disabledBadge: !hasCompletedRun ? t.badgeRunRequired : undefined,
           title: hasCompletedRun
             ? 'Export certified B2B engineering simulation report (.doc) with tables & contours'
             : 'Requires a completed simulation run',
@@ -926,6 +916,7 @@ export default function App() {
           icon: <Globe className="h-3.5 w-3.5" />,
           onClick: () => runExport('html'),
           disabled: !hasCompletedRun,
+          disabledBadge: !hasCompletedRun ? t.badgeRunRequired : undefined,
           title: hasCompletedRun
             ? 'Export standalone ASME V&V 20 design verification report (HTML)'
             : 'Requires a completed simulation run',
@@ -936,6 +927,7 @@ export default function App() {
           icon: <FileCode className="h-3.5 w-3.5" />,
           onClick: () => runExport('latex'),
           disabled: !hasCompletedRun,
+          disabledBadge: !hasCompletedRun ? t.badgeRunRequired : undefined,
           title: hasCompletedRun
             ? 'Export structured technical LaTeX report (.tex)'
             : 'Requires a completed simulation run',
@@ -946,6 +938,7 @@ export default function App() {
           icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
           onClick: () => runExport('csv'),
           disabled: !hasCompletedRun,
+          disabledBadge: !hasCompletedRun ? t.badgeRunRequired : undefined,
           title: hasCompletedRun
             ? 'Export raw simulation matrices & validation tables (.csv)'
             : 'Requires completed simulation results',
@@ -956,6 +949,7 @@ export default function App() {
           icon: <Printer className="h-3.5 w-3.5" />,
           onClick: handlePrint,
           disabled: !hasCompletedRun,
+          disabledBadge: !hasCompletedRun ? t.badgeRunRequired : undefined,
           title: hasCompletedRun
             ? 'Print certified engineering verification report'
             : 'Requires completed simulation results',
@@ -993,6 +987,8 @@ export default function App() {
     >
       <StudioHeader
         projectTitle={currentProject?.title}
+        hasProject={hasProject}
+        onSaveProject={workspace.handleSaveCurrentProject}
         status={solver.solverJobStatus}
         progress={solver.solverProgress}
         canRun={hasProject && missingInputs.length === 0 && !isViewer}
@@ -1047,12 +1043,15 @@ export default function App() {
           onSelectBoundary={setSelectedBoundaryIndex}
           actions={stepActions}
           onSelectStep={selectStep}
+          activeDocumentTab={activeTab}
+          documentOpen={documentOpen}
+          onOpenDocument={(doc) => openDocument(doc)}
           locale={locale}
         />
 
         <main className="print-reset flex min-w-0 flex-1 flex-col">
           {!currentProject ? (
-            <div dir="rtl" className="min-h-0 flex-1 overflow-y-auto bg-slate-950 px-6 py-6">
+            <div dir={locale === 'ar' ? 'rtl' : 'ltr'} className="min-h-0 flex-1 overflow-y-auto bg-slate-950 px-6 py-6">
               <CleanWorkspaceHome
                 onStartProject={workspace.handleStartProject}
                 onOpenNewProjectWizard={() => setIsNewProjectModalOpen(true)}
@@ -1080,9 +1079,10 @@ export default function App() {
               >
                 <Suspense fallback={<PanelLoadingFallback label="Initializing 3D WebGL Viewport…" />}>
                   <ViewportCanvas
-                    title={VIEWPORT_TITLES[activeStep]}
+                    title={t.viewportTitles[activeStep]}
                     subtitle={`${currentProject.title} · ${currentProject.field}`}
                     field={currentProject.field}
+                    locale={locale}
                     showMeshOverlay={activeStep === 'mesh'}
                     vtkData={currentProject.normalizedSolverResult?.vtkData ?? null}
                     meshPreviewVtk={cad.meshPreviewVtk}
@@ -1132,26 +1132,26 @@ export default function App() {
                           <div className="print-reset absolute inset-0 z-20 flex flex-col bg-slate-950">
                             <div className="flex h-9 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900 px-3 print:hidden">
                               <span className="text-[12px] font-semibold text-slate-200">
-                                {DOCUMENT_TITLES[activeTab]}
+                                {t.documentTitles[activeTab]}
                               </span>
                               <button
                                 onClick={() => setDocumentOpen(false)}
                                 className="flex h-6 items-center gap-1 rounded border border-slate-700 px-2 text-[11px] text-slate-300 hover:bg-slate-800 hover:text-white"
                               >
                                 <X className="h-3.5 w-3.5" />
-                                Back to viewport
+                                {t.backToViewport}
                               </button>
                             </div>
-                            <div dir="rtl" className="print-reset min-h-0 flex-1 overflow-y-auto p-5">
+                            <div dir={locale === 'ar' ? 'rtl' : 'ltr'} className="print-reset min-h-0 flex-1 overflow-y-auto p-5">
                               <ErrorBoundary
-                                title={`${DOCUMENT_TITLES[activeTab]} Recovery`}
+                                title={`${t.documentTitles[activeTab]} Recovery`}
                                 fallbackMessage="An error occurred while rendering this analytics view. Click Reset Panel to retry."
                                 resetKey={`${currentProject.id}:${activeTab}`}
                               >
                                 <Suspense
                                   fallback={
                                     <PanelLoadingFallback
-                                      label={`Loading ${DOCUMENT_TITLES[activeTab]}…`}
+                                      label={`Loading ${t.documentTitles[activeTab]}…`}
                                     />
                                   }
                                 >
@@ -1241,24 +1241,26 @@ export default function App() {
                                     <div dir="ltr"><PhysicsAiTab project={currentProject} readOnly={isViewer} onOpenParametricSweep={() => setIsParametricSweepOpen(true)} onNotify={notify} /></div>
                                   )}
                                   {activeTab === 'optimization' && (
-                                    <OptimizationTab
-                                      project={currentProject}
-                                      readOnly={isViewer}
-                                      onNotify={notify}
-                                      onApplyDesignParameters={(params) => {
-                                        setSimulationInputs((prev) => ({
-                                          ...prev,
-                                          ...(params.inlet_velocity !== undefined ? { velocity: String(params.inlet_velocity) } : {}),
-                                          ...(params.heat_flux !== undefined ? { heatFlux: String(params.heat_flux) } : {}),
-                                          ...(params.ambient_temp !== undefined ? { temperature: String(params.ambient_temp) } : {}),
-                                          ...(params.domain_length !== undefined ? { widthX: String(params.domain_length) } : {}),
-                                          ...(params.domain_height !== undefined ? { heightY: String(params.domain_height) } : {}),
-                                          ...(params.applied_force !== undefined ? { forceN: String(params.applied_force) } : {}),
-                                        }));
-                                        setDocumentOpen(false);
-                                        notify('Applied optimal design parameters to active project inputs.', 3200);
-                                      }}
-                                    />
+                                    <div dir="ltr">
+                                      <OptimizationTab
+                                        project={currentProject}
+                                        readOnly={isViewer}
+                                        onNotify={notify}
+                                        onApplyDesignParameters={(params) => {
+                                          setSimulationInputs((prev) => ({
+                                            ...prev,
+                                            ...(params.inlet_velocity !== undefined ? { velocity: String(params.inlet_velocity) } : {}),
+                                            ...(params.heat_flux !== undefined ? { heatFlux: String(params.heat_flux) } : {}),
+                                            ...(params.ambient_temp !== undefined ? { temperature: String(params.ambient_temp) } : {}),
+                                            ...(params.domain_length !== undefined ? { widthX: String(params.domain_length) } : {}),
+                                            ...(params.domain_height !== undefined ? { heightY: String(params.domain_height) } : {}),
+                                            ...(params.applied_force !== undefined ? { forceN: String(params.applied_force) } : {}),
+                                          }));
+                                          setDocumentOpen(false);
+                                          notify('Applied optimal design parameters to active project inputs.', 3200);
+                                        }}
+                                      />
+                                    </div>
                                   )}
                                 </Suspense>
                               </ErrorBoundary>
@@ -1295,6 +1297,7 @@ export default function App() {
                 issues={solver.consoleIssues}
                 residualSeries={solver.solverResidualSeries}
                 onClearIssues={solver.clearConsoleIssues}
+                locale={locale}
               />
             </>
           )}

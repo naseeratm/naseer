@@ -258,3 +258,106 @@ describe('Pre-Duel Surgical Hardening: Auth Headers, Viewer RBAC, Express SSRF &
   });
 });
 
+describe('Surgical UI/UX, RBAC & Industrial Polish Architecture Invariants', () => {
+  it('splits StudioHeader into top-level menus with dynamic disabledBadge, Save Revision shortcut, and clean branding', () => {
+    const headerSource = readRepoFile('src/components/StudioHeader.tsx');
+    assert.match(headerSource, /disabledBadge\?:\s*string/, 'HeaderMenuItem must define optional disabledBadge');
+    assert.match(headerSource, /menuGroups\.map\(/, 'StudioHeader must render separate top-level menus from menuGroups');
+    assert.match(headerSource, /openMenuId/, 'StudioHeader must manage independent dropdown state via openMenuId');
+    assert.match(headerSource, /item\.disabled\s*&&\s*item\.disabledBadge/, 'StudioHeader must render dynamic item.disabledBadge only when provided');
+    assert.doesNotMatch(
+      headerSource,
+      /Requires Project/,
+      'StudioHeader must not hardcode "Requires Project" on disabled menu items',
+    );
+    assert.doesNotMatch(
+      headerSource,
+      /Simulation & Consultancy Hub/,
+      'StudioHeader must remove redundant "Simulation & Consultancy Hub" badge',
+    );
+    assert.match(headerSource, /onSaveProject/, 'StudioHeader must expose quick-access Save Revision shortcut');
+  });
+
+  it('removes competitor branding from SimulationTree and adds per-step readiness, collapsible rail, and AI & Optimization section', () => {
+    const treeSource = readRepoFile('src/components/SimulationTree.tsx');
+    assert.doesNotMatch(
+      treeSource,
+      /Ansys \/ SimScale Tree/,
+      'SimulationTree must not contain competitor brand footer text',
+    );
+    assert.match(treeSource, /getStepReadiness/, 'SimulationTree must compute real per-step readiness indicators');
+    assert.match(treeSource, /PanelLeftClose/, 'SimulationTree must render collapse rail toggle');
+    assert.match(treeSource, /PanelLeftOpen/, 'SimulationTree must render expand rail toggle');
+    assert.match(treeSource, /aiOptimizationSection/, 'SimulationTree must include dedicated AI & Optimization section');
+  });
+
+  it('enforces valid Tailwind width, collapsible rail, Viewer RBAC locking, and non-duplicated step layout in PropertiesPanel', () => {
+    const panelSource = readRepoFile('src/components/PropertiesPanel.tsx');
+    assert.match(panelSource, /w-\[304px\]/, 'PropertiesPanel must use valid Tailwind arbitrary width w-[304px]');
+    assert.doesNotMatch(panelSource, /\bw-76\b/, 'PropertiesPanel must not use invalid Tailwind class w-76');
+    assert.match(panelSource, /PanelRightClose/, 'PropertiesPanel must render collapse rail toggle');
+    assert.match(panelSource, /PanelRightOpen/, 'PropertiesPanel must render expand rail toggle');
+    assert.match(
+      panelSource,
+      /disabled=\{inputsLocked\}[\s\S]{0,180}Import CAD \/ Solver File/,
+      'PropertiesPanel must lock Import CAD / Solver File under inputsLocked',
+    );
+    assert.match(
+      panelSource,
+      /disabled=\{inputsLocked\}[\s\S]{0,800}<Trash2/,
+      'PropertiesPanel must lock boundary condition delete button under inputsLocked',
+    );
+    assert.match(
+      panelSource,
+      /step === 'physics'\s*\?\s*\([\s\S]{0,120}\{domainAndModelSection\}[\s\S]{0,60}\{physicsSections\}[\s\S]{0,60}\{contextual\}/,
+      'PropertiesPanel must render domainAndModelSection + physicsSections + contextual for physics step',
+    );
+    assert.match(
+      panelSource,
+      /step === 'geometry'\s*\?\s*\([\s\S]{0,120}\{contextual\}[\s\S]{0,60}\{domainAndModelSection\}[\s\S]{0,60}\)\s*:\s*\([\s\S]{0,40}\{contextual\}[\s\S]{0,40}\)/,
+      'PropertiesPanel must render contextual + domainAndModelSection for geometry and only contextual for other steps',
+    );
+  });
+
+  it('fixes literal percent escapes and enforces full readOnly RBAC disabling in PhysicsSetupStudio', () => {
+    const wizardSource = readRepoFile('src/components/PhysicsSetupStudio.tsx');
+    assert.doesNotMatch(
+      wizardSource,
+      /\\%/,
+      'PhysicsSetupStudio must not contain literal backslash-percent (\\%) escape typos',
+    );
+    assert.match(wizardSource, /Read-Only Mode/, 'PhysicsSetupStudio must indicate Read-Only Mode for Viewer users');
+    assert.match(wizardSource, /disabled=\{readOnly\}/, 'PhysicsSetupStudio must disable interactive controls under readOnly');
+  });
+
+  it('eliminates viewport overlay overlap and wires dynamic locale direction in App, ViewportCanvas, and SolverConsole', () => {
+    const healthSource = readRepoFile('src/components/ViewportHealthDashboard.tsx');
+    assert.doesNotMatch(
+      healthSource,
+      /top-\[66px\]/,
+      'ViewportHealthDashboard must not use hardcoded top-[66px] absolute offset',
+    );
+    assert.doesNotMatch(
+      healthSource,
+      /if\s*\(isRunning\)\s*setExpanded\(true\)/,
+      'ViewportHealthDashboard must not auto-expand when a job starts',
+    );
+
+    const vpSource = readRepoFile('src/components/ViewportCanvas.tsx');
+    assert.match(
+      vpSource,
+      /flex max-w-\[36%\] flex-col items-start gap-2/,
+      'ViewportCanvas must stack model breadcrumb and ViewportHealthDashboard in a single flex column',
+    );
+
+    const appSource = readRepoFile('src/App.tsx');
+    assert.match(appSource, /dir=\{locale === 'ar' \? 'rtl' : 'ltr'\}/, 'App.tsx must use dynamic locale direction instead of hardcoded dir="rtl"');
+    assert.match(appSource, /t\.documentTitles\[activeTab\]/, 'App.tsx must localize document overlay titles');
+    assert.match(appSource, /t\.viewportTitles\[activeStep\]/, 'App.tsx must localize viewport titles');
+
+    const consoleSource = readRepoFile('src/components/SolverConsole.tsx');
+    assert.match(consoleSource, /tr\.consoleLogs/, 'SolverConsole must localize console tab labels via i18n');
+  });
+});
+
+

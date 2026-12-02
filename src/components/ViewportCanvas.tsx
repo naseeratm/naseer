@@ -40,6 +40,7 @@ interface ViewportCanvasProps {
   jobWallClockSec?: number | null;
   lastCompletedDurationSec?: number | null;
   solverLabel?: string;
+  locale?: import('../utils/i18n').StudioLocale;
 }
 
 export const ViewportCanvas: React.FC<ViewportCanvasProps> = ({
@@ -73,6 +74,7 @@ export const ViewportCanvas: React.FC<ViewportCanvasProps> = ({
   jobWallClockSec = null,
   lastCompletedDurationSec = null,
   solverLabel,
+  locale = 'en',
 }) => {
   const [preset, setPreset] = useState<ViewPreset>('iso');
   const detectedField =
@@ -117,30 +119,32 @@ export const ViewportCanvas: React.FC<ViewportCanvasProps> = ({
         )}
       </div>
 
-      {/* Top-Left Model & Field Breadcrumbs */}
-      <div className="pointer-events-none absolute left-3 top-3 z-20 max-w-[32%] select-none rounded-lg border border-slate-800 bg-slate-950/90 px-2.5 py-1.5 shadow-lg">
-        <div className="flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full bg-emerald-400" />
-          <span className="truncate text-[12px] font-bold text-slate-100">{title}</span>
-        </div>
-        {subtitle && (
-          <div className="truncate font-mono text-[10px] text-slate-400 mt-0.5">
-            {subtitle}
+      {/* Unified Top-Left HUD Stack (Model Breadcrumb + Real-Time HPC Telemetry Strip) */}
+      <div className="pointer-events-none absolute left-3 top-3 z-20 flex max-w-[36%] flex-col items-start gap-2">
+        <div className="w-full select-none rounded-lg border border-slate-800 bg-slate-950/90 px-2.5 py-1.5 shadow-lg">
+          <div className="flex items-center gap-2">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+            <span className="truncate text-[12px] font-bold text-slate-100">{title}</span>
           </div>
-        )}
-      </div>
+          {subtitle && (
+            <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
+              {subtitle}
+            </div>
+          )}
+        </div>
 
-      {/* Floating Real-Time HPC Simulation Health & Performance Dashboard (Zero-Mock) */}
-      <ViewportHealthDashboard
-        jobStatus={jobStatus}
-        activeTaskId={activeTaskId}
-        solverProgress={solverProgress}
-        currentIteration={currentIteration}
-        liveJobTelemetry={liveJobTelemetry}
-        jobWallClockSec={jobWallClockSec}
-        lastCompletedDurationSec={lastCompletedDurationSec}
-        solverLabel={solverLabel}
-      />
+        <ViewportHealthDashboard
+          jobStatus={jobStatus}
+          activeTaskId={activeTaskId}
+          solverProgress={solverProgress}
+          currentIteration={currentIteration}
+          liveJobTelemetry={liveJobTelemetry}
+          jobWallClockSec={jobWallClockSec}
+          lastCompletedDurationSec={lastCompletedDurationSec}
+          solverLabel={solverLabel}
+          locale={locale}
+        />
+      </div>
 
       {/* Optional Fullscreen Document / Overlay */}
       {overlay}

@@ -21,6 +21,8 @@ import {
   RotateCcw,
   Sparkles,
   Target,
+  PanelRightClose,
+  PanelRightOpen,
 } from 'lucide-react';
 import {
   BoundaryCondition,
@@ -313,6 +315,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   const [enclosureDownstream, setEnclosureDownstream] = useState<string>('6.0');
   const [enclosureLateral, setEnclosureLateral] = useState<string>('2.5');
   const [conformalChtMode, setConformalChtMode] = useState<boolean>(true);
+  const [collapsed, setCollapsed] = useState<boolean>(false);
   const fineMesh = project?.meshStudy?.meshLevels?.[2];
   const geometryComponent = project?.workbenchComponents?.find((component) => component.type === 'Geometry');
   const temperatureUnitLabel = inputs.temperatureUnit === 'C' ? '°C' : inputs.temperatureUnit === 'F' ? '°F' : 'K';
@@ -366,8 +369,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
       <NumberField id="in-width-x" label="Domain width" unit="m" value={inputs.widthX} disabled={inputsLocked} onChange={(widthX) => onInputsChange({ widthX })} />
       <NumberField id="in-height-y" label="Domain height" unit="m" value={inputs.heightY} disabled={inputsLocked} onChange={(heightY) => onInputsChange({ heightY })} />
       <NumberField id="in-depth-z" label="Domain depth" unit="m" value={inputs.depthZ} placeholder="Optional" disabled={inputsLocked} onChange={(depthZ) => onInputsChange({ depthZ })} />
-      <NumberField id="in-mesh-size" label="Mesh size" unit="m" value={inputs.meshSize} disabled={inputsLocked} onChange={(meshSize) => onInputsChange({ meshSize })} />
-      {inputsLocked && <p className="text-[10.5px] text-slate-500">Inputs are locked while a job is running.</p>}
+      {inputsLocked && <p className="text-[10.5px] text-slate-500">Inputs are locked (read-only or job running).</p>}
     </Section>
   ) : null;
 
@@ -1017,7 +1019,13 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           </Section>
         )}
         <Section title="CAD Actions">
-          <ActionButton accent icon={<Upload className="h-3.5 w-3.5" />} label="Import CAD / Solver File (.stl/.step/.inp)" onClick={actions.importModel} />
+          <ActionButton
+            accent
+            disabled={inputsLocked}
+            icon={<Upload className="h-3.5 w-3.5" />}
+            label="Import CAD / Solver File (.stl/.step/.inp)"
+            onClick={actions.importModel}
+          />
         </Section>
       </>
     );
@@ -1058,7 +1066,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           {onGenerateMeshPreview && (
             <ActionButton
               accent
-              disabled={meshGenerating || !isFiniteNumberString(inputs.meshSize)}
+              disabled={inputsLocked || meshGenerating || !isFiniteNumberString(inputs.meshSize)}
               icon={meshGenerating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
               label={meshGenerating ? 'Meshing via Gmsh…' : 'Generate & Preview 3D Mesh'}
               onClick={onGenerateMeshPreview}
@@ -1135,7 +1143,12 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           <ReadRow label="Max Aspect Ratio" value={project.meshStudy?.maxAspectRatio || undefined} />
         </Section>
         <Section title="Mesh Tools">
-          <ActionButton icon={<Grid3X3 className="h-3.5 w-3.5" />} label="Advanced Gmsh Inspector" onClick={actions.openMeshGenerator} />
+          <ActionButton
+            disabled={inputsLocked}
+            icon={<Grid3X3 className="h-3.5 w-3.5" />}
+            label="Advanced Gmsh Inspector"
+            onClick={actions.openMeshGenerator}
+          />
           <ActionButton icon={<Layers className="h-3.5 w-3.5" />} label="Mesh Study (Roache GCI)" onClick={() => actions.openDocument('mesh')} />
         </Section>
       </>
@@ -1150,7 +1163,12 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         </Section>
         <Section title="Physics Tools">
           <ActionButton icon={<Database className="h-3.5 w-3.5" />} label="Materials Database" onClick={actions.openMaterials} />
-          <ActionButton icon={<Sliders className="h-3.5 w-3.5" />} label="Parametric Sweep" onClick={actions.openParametricSweep} />
+          <ActionButton
+            disabled={inputsLocked}
+            icon={<Sliders className="h-3.5 w-3.5" />}
+            label="Parametric Sweep"
+            onClick={actions.openParametricSweep}
+          />
           <ActionButton icon={<Layers className="h-3.5 w-3.5" />} label="Solver Setup Workbench" onClick={() => actions.openDocument('overview')} />
         </Section>
       </>
@@ -1248,12 +1266,14 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   </div>
                   <button
                     type="button"
-                    title="Delete Boundary"
+                    disabled={inputsLocked}
+                    title={inputsLocked ? 'Locked (Read-Only or Solver Running)' : 'Delete Boundary'}
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (inputsLocked) return;
                       onDeleteBoundaryCondition(idx);
                     }}
-                    className="shrink-0 text-slate-500 hover:text-rose-400"
+                    className="shrink-0 text-slate-500 hover:text-rose-400 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:text-slate-500"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -1668,16 +1688,54 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     );
   }
 
+  if (collapsed) {
+    return (
+      <aside
+        aria-label="Properties"
+        className="flex w-[36px] shrink-0 flex-col items-center border-l border-slate-800 bg-slate-900/70 py-1.5 print:hidden"
+      >
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          title={`Expand ${t.propertiesHeader}`}
+          aria-label={`Expand ${t.propertiesHeader}`}
+          className="flex h-7 w-7 items-center justify-center rounded text-slate-400 transition-colors hover:bg-slate-800 hover:text-sky-300"
+        >
+          <PanelRightOpen className="h-4 w-4" />
+        </button>
+        <span
+          className="mt-4 select-none text-[10px] font-semibold uppercase tracking-widest text-slate-500"
+          style={{ writingMode: 'vertical-rl' }}
+        >
+          {t.propertiesHeader}
+        </span>
+      </aside>
+    );
+  }
+
   return (
     <aside
       aria-label="Properties"
-      className="flex w-76 shrink-0 flex-col border-l border-slate-800 bg-slate-900/60 print:hidden"
+      className="flex w-[304px] shrink-0 flex-col border-l border-slate-800 bg-slate-900/60 print:hidden"
     >
-      <div className="flex h-8 shrink-0 items-center justify-between border-b border-slate-800 px-3">
-        <span className="text-[10px] font-semibold uppercase tracking-widest text-slate-500">{t.propertiesHeader}</span>
-        <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-          {localizedStepTitles[step] || STEP_TITLES[step]}
-        </span>
+      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+            {t.propertiesHeader}
+          </span>
+          <span className="truncate rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+            {localizedStepTitles[step] || STEP_TITLES[step]}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setCollapsed(true)}
+          title={`Collapse ${t.propertiesHeader}`}
+          aria-label={`Collapse ${t.propertiesHeader}`}
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-500 transition-colors hover:bg-slate-800 hover:text-slate-200"
+        >
+          <PanelRightClose className="h-3.5 w-3.5" />
+        </button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
         {step === 'physics' ? (
@@ -1686,17 +1744,13 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
             {physicsSections}
             {contextual}
           </>
-        ) : step === 'mesh' || step === 'boundaries' || step === 'contacts' || step === 'solution' || step === 'post' ? (
+        ) : step === 'geometry' ? (
           <>
             {contextual}
             {domainAndModelSection}
           </>
         ) : (
-          <>
-            {contextual}
-            {domainAndModelSection}
-            {physicsSections}
-          </>
+          <>{contextual}</>
         )}
       </div>
     </aside>

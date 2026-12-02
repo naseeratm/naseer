@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { JobStatus } from '../types/studio';
 import { withEnterpriseAuthHeaders } from '../utils/enterpriseAuth';
+import { STUDIO_I18N, StudioLocale } from '../utils/i18n';
 
 export interface LiveJobTelemetry {
   hostname?: string | null;
@@ -57,6 +58,7 @@ export interface ViewportHealthDashboardProps {
   jobWallClockSec?: number | null;
   lastCompletedDurationSec?: number | null;
   solverLabel?: string;
+  locale?: StudioLocale;
 }
 
 function formatWallClock(totalSeconds: number | null | undefined): string {
@@ -85,20 +87,15 @@ export const ViewportHealthDashboard: React.FC<ViewportHealthDashboardProps> = (
   jobWallClockSec,
   lastCompletedDurationSec,
   solverLabel,
+  locale = 'en',
 }) => {
+  const tr = STUDIO_I18N[locale];
   const isRunning = jobStatus === 'running' || jobStatus === 'queued';
   const [expanded, setExpanded] = useState<boolean>(false);
   const [polledData, setPolledData] = useState<LiveTelemetryApiResponse | null>(null);
   const [offlineError, setOfflineError] = useState<boolean>(false);
   const [displayWallSec, setDisplayWallSec] = useState<number | null>(null);
   const syncAnchorRef = useRef<{ baseSec: number; syncedAtMs: number } | null>(null);
-
-  // Auto-expand smoothly when a real job begins solving
-  useEffect(() => {
-    if (isRunning) {
-      setExpanded(true);
-    }
-  }, [isRunning]);
 
   // Poll real OS/Docker telemetry from GET /api/telemetry/live (Zero-Mock)
   useEffect(() => {
@@ -201,7 +198,7 @@ export const ViewportHealthDashboard: React.FC<ViewportHealthDashboardProps> = (
 
   return (
     <div
-      className="pointer-events-auto absolute left-3 top-[66px] z-20 select-none rounded-xl border border-slate-700/80 bg-slate-950/92 shadow-2xl backdrop-blur-md transition-all"
+      className="pointer-events-auto select-none rounded-xl border border-slate-700/80 bg-slate-950/92 shadow-2xl backdrop-blur-md transition-all"
       style={{ width: expanded ? 276 : 'auto' }}
     >
       {/* Compact Header / Wall-Clock Strip (always visible, toggleable) */}
@@ -269,9 +266,7 @@ export const ViewportHealthDashboard: React.FC<ViewportHealthDashboardProps> = (
           {offlineError ? (
             <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-950/40 p-2 text-[10px] text-rose-200">
               <AlertTriangle className="h-3.5 w-3.5 text-rose-400 shrink-0 mt-0.5" />
-              <span>
-                Docker Telemetry (:8000) غير متصل — سياسة Zero-Mock تمنع عرض أي نسب وهمية للمعالج أو الذاكرة.
-              </span>
+              <span>{tr.telemetryOfflineMsg}</span>
             </div>
           ) : (
             <>
