@@ -10,6 +10,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { JobStatus } from '../types/studio';
+import { withEnterpriseAuthHeaders } from '../utils/enterpriseAuth';
 
 export interface LiveJobTelemetry {
   hostname?: string | null;
@@ -104,7 +105,9 @@ export const ViewportHealthDashboard: React.FC<ViewportHealthDashboardProps> = (
     let cancelled = false;
     const poll = async () => {
       try {
-        const res = await fetch('/api/telemetry/live');
+        const res = await fetch('/api/telemetry/live', {
+          headers: withEnterpriseAuthHeaders(),
+        });
         if (!res.ok) {
           if (!cancelled) setOfflineError(true);
           return;

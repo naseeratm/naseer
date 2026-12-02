@@ -114,12 +114,16 @@ if HAS_SQLALCHEMY:
 
 
 class SecurityError(Exception):
-    """Typed security error carrying an HTTP status code."""
+    """Typed security error carrying an HTTP status code and machine-readable code."""
 
-    def __init__(self, status_code: int, detail: str):
+    def __init__(self, status_code: int, detail: str, *, code: str = "SECURITY_POLICY_VIOLATION"):
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
+        self.code = code
+
+
+EnterpriseSecurityError = SecurityError
 
 
 def hash_password(password: str) -> str:
@@ -856,10 +860,14 @@ class EnterpriseSecurityService:
         )
         return user_dict
 
-    def list_users(self) -> List[Dict[str, Any]]:
+    def list_users(self, workspace_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        clean_ws = (workspace_id or "").strip() if workspace_id is not None else None
         if self._use_sqlalchemy:
             with self.SessionLocal() as session:
-                rows = session.execute(select(User).order_by(User.created_at.asc())).scalars().all()
+                stmt = select(User)
+                if clean_ws is not None:
+                    stmt = stmt.where(User.workspace_id == clean_ws)
+                rows = session.execute(stmt.order_by(User.created_at.asc())).scalars().all()
                 return [
                     _serialize_user_dict(
                         user_id=r.id,
@@ -873,9 +881,15 @@ class EnterpriseSecurityService:
                     for r in rows
                 ]
         with self._sqlite_conn() as conn:
-            rows = conn.execute(
-                "SELECT id, email, full_name, role, workspace_id, is_active, created_at FROM cae_users ORDER BY created_at ASC"
-            ).fetchall()
+            if clean_ws is not None:
+                rows = conn.execute(
+                    "SELECT id, email, full_name, role, workspace_id, is_active, created_at FROM cae_users WHERE workspace_id = ? ORDER BY created_at ASC",
+                    (clean_ws,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, email, full_name, role, workspace_id, is_active, created_at FROM cae_users ORDER BY created_at ASC"
+                ).fetchall()
             return [
                 _serialize_user_dict(
                     user_id=r["id"],
@@ -939,17 +953,20 @@ class EnterpriseSecurityService:
         user_id: str,
         new_role: str,
         actor: Dict[str, Any],
+        workspace_id: Optional[str] = None,
         ip_address: str = "local",
     ) -> Dict[str, Any]:
         clean_role = (new_role or "").strip().lower()
         if clean_role not in VALID_ROLES:
             raise SecurityError(422, f"Role must be one of: {', '.join(VALID_ROLES)}.")
 
+        target_ws = (workspace_id if workspace_id is not None else actor.get("workspace_id") or "").strip()
+
         if self._use_sqlalchemy:
             with self.SessionLocal() as session:
                 user = session.get(User, user_id)
-                if user is None:
-                    raise SecurityError(404, "User not found.")
+                if user is None or (target_ws and user.workspace_id != target_ws):
+                    raise SecurityError(404, "User not found in workspace", code="USER_NOT_FOUND")
                 previous_role = user.role
                 user.role = clean_role
                 session.commit()
@@ -968,8 +985,8 @@ class EnterpriseSecurityService:
                     "SELECT id, email, full_name, role, workspace_id, is_active, created_at FROM cae_users WHERE id = ?",
                     (user_id,),
                 ).fetchone()
-                if row is None:
-                    raise SecurityError(404, "User not found.")
+                if row is None or (target_ws and str(row["workspace_id"]) != target_ws):
+                    raise SecurityError(404, "User not found in workspace", code="USER_NOT_FOUND")
                 previous_role = row["role"]
                 conn.execute("UPDATE cae_users SET role = ? WHERE id = ?", (clean_role, user_id))
                 user_dict = _serialize_user_dict(
@@ -1000,16 +1017,19 @@ class EnterpriseSecurityService:
         user_id: str,
         is_active: bool,
         actor: Dict[str, Any],
+        workspace_id: Optional[str] = None,
         ip_address: str = "local",
     ) -> Dict[str, Any]:
         if actor.get("sub") == user_id and not is_active:
             raise SecurityError(400, "Administrators cannot deactivate their own active account.")
 
+        target_ws = (workspace_id if workspace_id is not None else actor.get("workspace_id") or "").strip()
+
         if self._use_sqlalchemy:
             with self.SessionLocal() as session:
                 user = session.get(User, user_id)
-                if user is None:
-                    raise SecurityError(404, "User not found.")
+                if user is None or (target_ws and user.workspace_id != target_ws):
+                    raise SecurityError(404, "User not found in workspace", code="USER_NOT_FOUND")
                 user.is_active = bool(is_active)
                 session.commit()
                 user_dict = _serialize_user_dict(
@@ -1027,8 +1047,8 @@ class EnterpriseSecurityService:
                     "SELECT id, email, full_name, role, workspace_id, is_active, created_at FROM cae_users WHERE id = ?",
                     (user_id,),
                 ).fetchone()
-                if row is None:
-                    raise SecurityError(404, "User not found.")
+                if row is None or (target_ws and str(row["workspace_id"]) != target_ws):
+                    raise SecurityError(404, "User not found in workspace", code="USER_NOT_FOUND")
                 conn.execute(
                     "UPDATE cae_users SET is_active = ? WHERE id = ?",
                     (1 if is_active else 0, user_id),
@@ -1299,12 +1319,16 @@ class EnterpriseSecurityService:
                 created_at=created,
             )
 
-    def list_audit_logs(self, limit: int = 100) -> List[Dict[str, Any]]:
+    def list_audit_logs(self, limit: int = 100, workspace_id: Optional[str] = None) -> List[Dict[str, Any]]:
         safe_limit = max(1, min(int(limit), 500))
+        clean_ws = (workspace_id or "").strip() if workspace_id is not None else None
         if self._use_sqlalchemy:
             with self.SessionLocal() as session:
+                stmt = select(AuditLog)
+                if clean_ws is not None:
+                    stmt = stmt.where(AuditLog.workspace_id == clean_ws)
                 rows = (
-                    session.execute(select(AuditLog).order_by(AuditLog.id.desc()).limit(safe_limit))
+                    session.execute(stmt.order_by(AuditLog.id.desc()).limit(safe_limit))
                     .scalars()
                     .all()
                 )
@@ -1326,14 +1350,24 @@ class EnterpriseSecurityService:
                     for r in rows
                 ]
         with self._sqlite_conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, actor_email, actor_role, workspace_id, action, resource, status,
-                       detail_json, ip_address, prev_hash, entry_hash, created_at
-                FROM cae_audit_logs ORDER BY id DESC LIMIT ?
-                """,
-                (safe_limit,),
-            ).fetchall()
+            if clean_ws is not None:
+                rows = conn.execute(
+                    """
+                    SELECT id, actor_email, actor_role, workspace_id, action, resource, status,
+                           detail_json, ip_address, prev_hash, entry_hash, created_at
+                    FROM cae_audit_logs WHERE workspace_id = ? ORDER BY id DESC LIMIT ?
+                    """,
+                    (clean_ws, safe_limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, actor_email, actor_role, workspace_id, action, resource, status,
+                           detail_json, ip_address, prev_hash, entry_hash, created_at
+                    FROM cae_audit_logs ORDER BY id DESC LIMIT ?
+                    """,
+                    (safe_limit,),
+                ).fetchall()
             return [
                 _serialize_audit_dict(
                     entry_id=r["id"],

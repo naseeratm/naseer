@@ -161,3 +161,100 @@ describe('Directive 10: Enterprise B2B Commercial Hardening, Auth Audit Fixes & 
   });
 });
 
+describe('Pre-Duel Surgical Hardening: Auth Headers, Viewer RBAC, Express SSRF & Parameter Mapping', () => {
+  it('maps applied_force to forceN (never force) when applying OptimizationTab design parameters', () => {
+    const appSource = readRepoFile('src/App.tsx');
+    assert.match(
+      appSource,
+      /params\.applied_force\s*!==\s*undefined\s*\?\s*\{\s*forceN:\s*String\(params\.applied_force\)\s*\}/,
+      'App.tsx must map OptimizationTab params.applied_force to forceN',
+    );
+    assert.doesNotMatch(
+      appSource,
+      /params\.applied_force\s*!==\s*undefined\s*\?\s*\{\s*force:\s*/,
+      'App.tsx must not map applied_force to nonexistent key `force`',
+    );
+  });
+
+  it('attaches withEnterpriseAuthHeaders() to /api/telemetry/live and /api/vv/benchmarks fetches', () => {
+    const telemetrySource = readRepoFile('src/components/ViewportHealthDashboard.tsx');
+    assert.match(
+      telemetrySource,
+      /withEnterpriseAuthHeaders/,
+      'ViewportHealthDashboard must import and use withEnterpriseAuthHeaders()',
+    );
+    assert.match(
+      telemetrySource,
+      /fetch\(\s*['"]\/api\/telemetry\/live['"]\s*,\s*\{\s*headers:\s*withEnterpriseAuthHeaders\(\)\s*,?\s*\}\s*\)/,
+      'ViewportHealthDashboard must pass withEnterpriseAuthHeaders() to /api/telemetry/live',
+    );
+
+    const auditSource = readRepoFile('src/components/AuditReportModal.tsx');
+    assert.match(
+      auditSource,
+      /fetch\(\s*['"]\/api\/cloud\/status['"]\s*,\s*\{\s*headers:\s*withEnterpriseAuthHeaders\(\)\s*\}\s*\)/,
+      'AuditReportModal must pass withEnterpriseAuthHeaders() to /api/cloud/status',
+    );
+    assert.match(
+      auditSource,
+      /fetch\(\s*['"]\/api\/vv\/benchmarks['"]\s*,\s*\{\s*headers:\s*withEnterpriseAuthHeaders\(\)\s*\}\s*\)/,
+      'AuditReportModal must pass withEnterpriseAuthHeaders() to /api/vv/benchmarks',
+    );
+  });
+
+  it('enforces !isViewer on checkpoint resume and checks res.ok on workspace-config persistence', () => {
+    const appSource = readRepoFile('src/App.tsx');
+    assert.match(
+      appSource,
+      /canResumeCheckpoint=\{Boolean\(!isViewer\s*&&/,
+      'App.tsx must gate canResumeCheckpoint with !isViewer',
+    );
+    assert.match(
+      appSource,
+      /\/api\/enterprise\/workspace-config[\s\S]{0,400}if\s*\(!res\.ok\)/,
+      'App.tsx must check res.ok and surface an explicit warning when workspace-config save fails',
+    );
+    assert.doesNotMatch(
+      appSource,
+      /fetch\(\s*['"]\/api\/cloud\/config['"]/,
+      'App.tsx must not invoke Express-only /api/cloud/config',
+    );
+  });
+
+  it('protects Express cloud/license/AI routes with verifyEnterpriseRole, freezes activeCloudUrl in production, and blocks RFC1918 SSRF', () => {
+    const serverSource = readRepoFile('server.ts');
+    assert.match(serverSource, /async function verifyEnterpriseRole\(/, 'server.ts must define verifyEnterpriseRole()');
+    assert.match(
+      serverSource,
+      /app\.post\(\s*['"]\/api\/cloud\/config['"][\s\S]{0,300}verifyEnterpriseRole\(req,\s*res,\s*['"]admin['"]\)/,
+      'server.ts must require admin auth on POST /api/cloud/config',
+    );
+    assert.match(
+      serverSource,
+      /CLOUD_URL_LOCKED_IN_PRODUCTION/,
+      'server.ts must disable runtime activeCloudUrl mutation in production',
+    );
+    assert.match(
+      serverSource,
+      /app\.post\(\s*['"]\/api\/cloud\/test-connection['"][\s\S]{0,300}verifyEnterpriseRole\(req,\s*res,\s*['"]admin['"]\)/,
+      'server.ts must require admin auth on POST /api/cloud/test-connection',
+    );
+    assert.match(
+      serverSource,
+      /app\.post\(\s*['"]\/api\/license\/test['"][\s\S]{0,300}verifyEnterpriseRole\(req,\s*res,\s*['"]admin['"]\)/,
+      'server.ts must require admin auth on POST /api/license/test',
+    );
+    assert.match(
+      serverSource,
+      /isBlockedPrivateOrInternalHost/,
+      'server.ts must enforce private/internal IP & metadata SSRF guard',
+    );
+    for (const pattern of ['10', '172', '192', '169', 'metadata.google.internal']) {
+      assert.ok(
+        serverSource.includes(pattern),
+        `server.ts SSRF guard must cover ${pattern}`,
+      );
+    }
+  });
+});
+

@@ -19,12 +19,14 @@ import {
   Layers,
 } from 'lucide-react';
 import { CloudServerConfig } from '../types/thesis';
+import { withEnterpriseAuthHeaders } from '../utils/enterpriseAuth';
 
 interface CloudServerSettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   config: CloudServerConfig;
-  onSaveConfig: (newConfig: CloudServerConfig) => void;
+  onSaveConfig: (newConfig: CloudServerConfig) => void | Promise<void>;
+  readOnly?: boolean;
 }
 
 interface ClusterWorkerNode {
@@ -57,6 +59,7 @@ export function CloudServerSettingsModal({
   onClose,
   config,
   onSaveConfig,
+  readOnly = false,
 }: CloudServerSettingsModalProps) {
   const [formData, setFormData] = useState<CloudServerConfig>(config);
   const [workerReplicas, setWorkerReplicas] = useState<number>(4);
@@ -104,8 +107,8 @@ export function CloudServerSettingsModal({
     setIsRefreshingCluster(true);
     try {
       const [cloudRes, clusterRes] = await Promise.all([
-        fetch('/api/cloud/status').catch(() => null),
-        fetch('/api/cluster/status').catch(() => null),
+        fetch('/api/cloud/status', { headers: withEnterpriseAuthHeaders() }).catch(() => null),
+        fetch('/api/cluster/status', { headers: withEnterpriseAuthHeaders() }).catch(() => null),
       ]);
       if (cloudRes && cloudRes.ok) {
         const data = await cloudRes.json();
@@ -139,26 +142,36 @@ export function CloudServerSettingsModal({
   if (!isOpen) return null;
 
   const handleTestCloudConnection = async () => {
+    if (readOnly) return;
     setIsTestingCloud(true);
     setCloudTestResult(null);
 
+    const startMs = Date.now();
     try {
-      const res = await fetch('/api/cloud/test-connection', {
+      let res = await fetch('/api/cloud/test-connection', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: withEnterpriseAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ backendUrl: formData.backendUrl }),
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      // Production Caddy proxies /api/* directly to FastAPI (no Express /api/cloud/test-connection)
+      if (res.status === 404) {
+        res = await fetch('/api/cloud/status', {
+          headers: withEnterpriseAuthHeaders(),
+        });
+      }
+      const data = await res.json().catch(() => ({}));
+      const latencyMs = data.latencyMs ?? (Date.now() - startMs);
+      if (res.ok && (data.success || data.pythonConnected)) {
+        const healthDetails = data.data ?? data.pythonDetails ?? data;
         setCloudTestResult({
           success: true,
-          latencyMs: data.latencyMs,
-          message: data.message || `تم الاتصال بالخادم بنجاح (${data.latencyMs}ms)`,
-          details: data.data,
+          latencyMs,
+          message: data.message || `تم التحقق من اتصال خادم المحاكاة بنجاح (${latencyMs}ms)`,
+          details: healthDetails,
         });
         setSystemMetrics((prev) =>
           prev
-            ? { ...prev, pythonConnected: true, pythonDetails: data.data }
+            ? { ...prev, pythonConnected: true, pythonDetails: healthDetails }
             : prev
         );
         setFormData((prev) => ({ ...prev, status: 'connected', lastTestedAt: new Date().toLocaleTimeString('ar-EG') }));
@@ -166,8 +179,8 @@ export function CloudServerSettingsModal({
       } else {
         setCloudTestResult({
           success: false,
-          latencyMs: data.latencyMs,
-          message: data.error || 'فشل الاتصال بخادم Docker FastAPI (:8000)',
+          latencyMs,
+          message: data.error || `فشل الاتصال بخادم Docker FastAPI (HTTP ${res.status})`,
         });
         setFormData((prev) => ({ ...prev, status: 'disconnected' }));
       }
@@ -183,20 +196,36 @@ export function CloudServerSettingsModal({
   };
 
   const handleTestLicense = async () => {
+    if (readOnly) return;
     setIsTestingLicense(true);
     setLicenseTestResult(null);
 
+    const startMs = Date.now();
     try {
       const res = await fetch('/api/license/test', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: withEnterpriseAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           host: formData.licenseServerHost,
           port: formData.licenseFlexNetPort,
           licenseType: formData.licenseType,
         }),
       });
-      const data = await res.json();
+      if (res.status === 404) {
+        // Production Caddy deployment: probe native FastAPI /api/health directly
+        const healthRes = await fetch('/api/health', { headers: withEnterpriseAuthHeaders() });
+        const healthData = await healthRes.json().catch(() => ({}));
+        const latencyMs = Date.now() - startMs;
+        setLicenseTestResult({
+          success: healthRes.ok,
+          latencyMs,
+          message: healthRes.ok
+            ? `تم التحقق من جاهزية محركات Docker عبر FastAPI (${latencyMs}ms · workers=${healthData?.workers_online ?? 0}).`
+            : `تعذر التحقق من محركات Docker (HTTP ${healthRes.status}).`,
+        });
+        return;
+      }
+      const data = await res.json().catch(() => ({ success: false, message: `HTTP ${res.status}` }));
       setLicenseTestResult(data);
     } catch (err: any) {
       setLicenseTestResult({
@@ -210,16 +239,11 @@ export function CloudServerSettingsModal({
   };
 
   const handleSave = async () => {
-    try {
-      await fetch('/api/cloud/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
-      });
-    } catch (e) {
-      console.warn('Config sync error:', e);
+    if (readOnly) {
+      onClose();
+      return;
     }
-    onSaveConfig(formData);
+    await onSaveConfig(formData);
     onClose();
   };
 
@@ -598,7 +622,8 @@ curl http://127.0.0.1:8000/api/cluster/status`}
               <button
                 type="button"
                 onClick={handleTestLicense}
-                disabled={isTestingLicense}
+                disabled={readOnly || isTestingLicense}
+                title={readOnly ? 'Viewer role cannot trigger cluster diagnostics' : undefined}
                 className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 transition-all disabled:opacity-50"
               >
                 <Shield className={`w-3.5 h-3.5 ${isTestingLicense ? 'animate-spin' : ''}`} />
@@ -643,10 +668,12 @@ curl http://127.0.0.1:8000/api/cluster/status`}
           <div className="flex items-center gap-2">
             <button
               onClick={handleSave}
-              className="flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-500 text-white shadow-lg shadow-sky-500/20 transition-all active:scale-95"
+              disabled={readOnly}
+              title={readOnly ? 'Viewer role cannot modify HPC workspace configuration' : undefined}
+              className="flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed text-white shadow-lg shadow-sky-500/20 transition-all active:scale-95"
             >
               <Check className="w-4 h-4" />
-              <span>حفظ وتطبيق إعدادات العنقود</span>
+              <span>{readOnly ? 'وضع القراءة فقط (Viewer)' : 'حفظ وتطبيق إعدادات العنقود'}</span>
             </button>
           </div>
         </div>

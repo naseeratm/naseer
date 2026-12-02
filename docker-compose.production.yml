@@ -77,7 +77,7 @@ services:
       retries: 5
 
   minio:
-    image: minio/minio:latest
+    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
     container_name: naseer_prod_minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -89,7 +89,7 @@ services:
     networks:
       - naseer_internal
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/minio/health/live"]
       interval: 10s
       timeout: 5s
       retries: 5

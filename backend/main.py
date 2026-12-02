@@ -122,14 +122,11 @@ class ApdlScriptRequest(BaseModel):
 @app.get("/")
 def read_root():
     return {
-        "status": "ONLINE",
-        "service": "ANSYS Engineering WorkBench - High-Performance Python Backend",
+        "status": "RETIRED_LEGACY_STUB",
+        "service": "NASEER Universal CAE Studio — Retired Legacy Python Backend (Use root main.py :8000)",
         "supported_solvers": [
-            "Deterministic 2D Elastic FEA (SciPy Sparse)",
-            "Coupled 2D Navier-Stokes + Energy CHT Solver (Nanofluids & Corrugated Ducts)",
-            "Stefan Analytical Phase-Change Benchmark",
-            "Roache Grid Convergence Index (GCI)"
-        ]
+            "Retired — Route all simulations through root main.py (:8000) Docker solvers (OpenFOAM, CalculiX, ElmerFEM, preCICE)"
+        ],
     }
 
 
@@ -205,6 +202,6 @@ def execute_pymapdl_script(_request: ApdlScriptRequest):
 if __name__ == "__main__":
     port = int(os.environ.get("PYTHON_PORT", "8001"))
     print("=" * 80)
-    print(f"🚀 بدء تشغيل خادم ANSYS Engineering WorkBench Python Backend على المنفذ {port}")
+    print(f"NASEER Universal CAE Studio (Retired Legacy Stub) on port {port} — use root main.py (:8000)")
     print("=" * 80)
     uvicorn.run("main:app", host="0.0.0.0", port=port, reload=True)

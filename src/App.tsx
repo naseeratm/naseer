@@ -273,11 +273,6 @@ export default function App() {
   useEffect(() => {
     try {
       localStorage.setItem('workbench_cloud_config', JSON.stringify(cloudConfig));
-      fetch('/api/cloud/config', {
-        method: 'POST',
-        headers: withEnterpriseAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(cloudConfig),
-      }).catch(() => {});
     } catch (e) {
       console.error('Error saving cloud config:', e);
     }
@@ -638,7 +633,9 @@ export default function App() {
 
   const handleDownloadImplementationChecklist = async () => {
     try {
-      const res = await fetch('/api/implementation-checklist');
+      const res = await fetch('/api/implementation-checklist?format=markdown', {
+        headers: withEnterpriseAuthHeaders(),
+      });
       if (!res.ok) throw new Error(`Failed to fetch checklist (${res.status})`);
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
@@ -1189,8 +1186,9 @@ export default function App() {
                                             : prev,
                                         );
                                       }}
-                                      onApplyToProject={handleApplyWizardCaseToProject}
-                                      onRunRealBatch={solver.handleRunRealWizardBatch}
+                                      onApplyToProject={isViewer ? undefined : handleApplyWizardCaseToProject}
+                                      onRunRealBatch={isViewer ? undefined : solver.handleRunRealWizardBatch}
+                                      readOnly={isViewer}
                                     />
                                   )}
 
@@ -1206,17 +1204,19 @@ export default function App() {
                                     <MeshStudyTab
                                       project={currentProject}
                                       simulationType={simulationInputs.simulationType}
-                                      onRunMeshStudy={solver.runMeshStudy}
+                                      onRunMeshStudy={isViewer ? undefined : solver.runMeshStudy}
                                       meshStudyRunning={solver.meshStudyRunning}
                                       meshStudyError={solver.meshStudyError}
+                                      readOnly={isViewer}
                                     />
                                   )}
 
                                   {activeTab === 'validation' && (
                                     <ValidationTab
                                       project={currentProject}
-                                      onSetReferenceData={workspace.setReferenceData}
-                                      onSetProfile={workspace.setValidationProfile}
+                                      onSetReferenceData={isViewer ? undefined : workspace.setReferenceData}
+                                      onSetProfile={isViewer ? undefined : workspace.setValidationProfile}
+                                      readOnly={isViewer}
                                     />
                                   )}
 
@@ -1225,9 +1225,10 @@ export default function App() {
                                   {activeTab === 'overview' && (
                                     <OverviewTab
                                       project={currentProject}
-                                      onRunSolver={solver.runSimulation}
+                                      onRunSolver={isViewer ? undefined : solver.runSimulation}
                                       solverJobStatus={solver.solverJobStatus}
                                       solverLogs={solver.solverLogs}
+                                      readOnly={isViewer}
                                       onSolverFailed={() =>
                                         solver.setSolverJobStatus((status) =>
                                           status === 'cancelled' ? status : 'failed',
@@ -1252,7 +1253,7 @@ export default function App() {
                                           ...(params.ambient_temp !== undefined ? { temperature: String(params.ambient_temp) } : {}),
                                           ...(params.domain_length !== undefined ? { widthX: String(params.domain_length) } : {}),
                                           ...(params.domain_height !== undefined ? { heightY: String(params.domain_height) } : {}),
-                                          ...(params.applied_force !== undefined ? { force: String(params.applied_force) } : {}),
+                                          ...(params.applied_force !== undefined ? { forceN: String(params.applied_force) } : {}),
                                         }));
                                         setDocumentOpen(false);
                                         notify('Applied optimal design parameters to active project inputs.', 3200);
@@ -1282,9 +1283,9 @@ export default function App() {
                 progress={solver.solverProgress}
                 currentIteration={solver.solverCurrentIteration}
                 liveCourant={solver.liveCourant}
-                canResumeCheckpoint={Boolean(activeSolverTaskId && !solver.isSolverRunning)}
+                canResumeCheckpoint={Boolean(!isViewer && activeSolverTaskId && !solver.isSolverRunning)}
                 onResumeCheckpoint={
-                  activeSolverTaskId
+                  !isViewer && activeSolverTaskId
                     ? () => solver.handleResumeCheckpoint(activeSolverTaskId)
                     : undefined
                 }
@@ -1368,25 +1369,28 @@ export default function App() {
               isOpen={isCloudModalOpen}
               onClose={() => setIsCloudModalOpen(false)}
               config={cloudConfig}
-              onSaveConfig={(newConfig) => {
+              readOnly={isViewer}
+              onSaveConfig={async (newConfig) => {
                 setCloudConfig(newConfig);
                 if (newConfig.parallelCores && Number.isFinite(newConfig.parallelCores)) {
-                  setSimulationInputs((prev) => ({
-                    ...prev,
-                    parallelCores: String(newConfig.parallelCores),
-                  }));
+                  setSimulationInputs((prev) => ({ ...prev, parallelCores: String(newConfig.parallelCores) }));
                 }
-                if (!isViewer) {
-                  fetch('/api/enterprise/workspace-config', {
+                if (isViewer) return;
+                try {
+                  const res = await fetch('/api/enterprise/workspace-config', {
                     method: 'PUT',
                     headers: withEnterpriseAuthHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify(newConfig),
-                  }).catch(() => {});
+                  });
+                  if (!res.ok) {
+                    const errBody = await res.json().catch(() => ({}));
+                    notify(`Warning: Local HPC settings applied, but server sync failed (HTTP ${res.status}: ${errBody?.error || 'unauthorized'}).`, 5000);
+                    return;
+                  }
+                  notify(`Saved workspace HPC configuration (${newConfig.parallelCores} Cores) and synced with server.`, 3000);
+                } catch (err) {
+                  notify(`Warning: Local HPC settings applied, but server sync failed (${err instanceof Error ? err.message : 'network error'}).`, 5000);
                 }
-                notify(
-                  `Saved workspace HPC configuration (${newConfig.parallelCores} Cores) and synced with server.`,
-                  3000,
-                );
               }}
             />
           </Suspense>
@@ -1547,6 +1551,7 @@ export default function App() {
             <AuditReportModal
               isOpen={isAuditModalOpen}
               onClose={() => setIsAuditModalOpen(false)}
+              readOnly={isViewer}
             />
           </Suspense>
         </ErrorBoundary>

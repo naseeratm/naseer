@@ -1538,6 +1538,16 @@ def probe_worker_capabilities() -> Dict[str, Any]:
     except Exception:
         caps.setdefault("openfoam_adjoint_optimisation", {"available": False, "path": None, "version": None})
         caps.setdefault("adjoint_optimisation_ready", False)
+    try:
+        import optuna as _optuna_mod
+
+        caps["optuna"] = {
+            "available": True,
+            "path": getattr(_optuna_mod, "__file__", None),
+            "version": getattr(_optuna_mod, "__version__", None),
+        }
+    except Exception:
+        caps["optuna"] = {"available": False, "path": None, "version": None}
     return caps
 
 

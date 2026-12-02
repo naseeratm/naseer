@@ -121,15 +121,20 @@ export interface PhysicsSetupStudioProps {
     cases: SweepCaseRow[],
     onRowUpdate: (id: string, patch: Partial<SweepCaseRow>) => void
   ) => Promise<void>;
+  readOnly?: boolean;
 }
 
 export const PhysicsSetupStudio: React.FC<PhysicsSetupStudioProps> = ({
   projectName = 'Engineering_Model',
   boundaryConditions = [],
-  onAutoFixBoundaries,
-  onApplyToProject,
-  onRunRealBatch,
+  onAutoFixBoundaries: rawAutoFixBoundaries,
+  onApplyToProject: rawApplyToProject,
+  onRunRealBatch: rawRunRealBatch,
+  readOnly = false,
 }) => {
+  const onAutoFixBoundaries = readOnly ? undefined : rawAutoFixBoundaries;
+  const onApplyToProject = readOnly ? undefined : rawApplyToProject;
+  const onRunRealBatch = readOnly ? undefined : rawRunRealBatch;
   const [geometryMode, setGeometryMode] = useState<GeometryPhysicsMode>('smooth_channel');
   const [domainLengthMm, setDomainLengthMm] = useState<number>(250);
   const [characteristicHeightMm, setCharacteristicHeightMm] = useState<number>(20);

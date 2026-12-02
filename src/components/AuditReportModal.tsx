@@ -28,6 +28,7 @@ import { readJsonSafe, streamJobUntilDone } from '../utils/jobStream';
 interface AuditReportModalProps {
   isOpen: boolean;
   onClose: () => void;
+  readOnly?: boolean;
 }
 
 interface LiveCloudStatus {
@@ -168,7 +169,7 @@ export const AUDIT_REPORT_TEXT = `# وثيقة التدقيق المعماري �
 4. حزمة الاختبارات القياسية الدولية V&V (ASME V&V 20 / NAFEMS / NASA TMR / ElmerFEM) عبر GET /api/vv/benchmarks و POST /api/vv/run لإصدار شهادة تحقق موقّعة ببصمة SHA-256 من المخرجات الفعلية فقط.
 `;
 
-export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onClose }) => {
+export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onClose, readOnly = false }) => {
   const [activeTab, setActiveTab] = useState<'vv' | 'simscale' | 'system'>('vv');
   const [copied, setCopied] = useState(false);
   const [liveStatus, setLiveStatus] = useState<LiveCloudStatus | null>(null);
@@ -187,14 +188,14 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onCl
   const vvAbortRef = useRef<AbortController | null>(null);
 
   const fetchLiveAuditData = useCallback(() => {
-    fetch('/api/cloud/status')
+    fetch('/api/cloud/status', { headers: withEnterpriseAuthHeaders() })
       .then((res) => readJsonSafe<LiveCloudStatus>(res))
       .then((parsed) => setLiveStatus(parsed.data))
       .catch(() => setLiveStatus(null));
 
     setVvLoadingCatalog(true);
     setVvError(null);
-    fetch('/api/vv/benchmarks')
+    fetch('/api/vv/benchmarks', { headers: withEnterpriseAuthHeaders() })
       .then(async (res) => {
         const parsed = await readJsonSafe<any>(res);
         const data = parsed.data;
@@ -260,6 +261,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onCl
   };
 
   const handleRunVV = async (benchmarkId: string) => {
+    if (readOnly) return;
     vvAbortRef.current?.abort();
     const abortController = new AbortController();
     vvAbortRef.current = abortController;
@@ -579,7 +581,8 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onCl
                   </button>
                   <button
                     onClick={() => handleRunVV('all')}
-                    disabled={vvRunningId !== null || vvBenchmarks.length === 0}
+                    disabled={readOnly || vvRunningId !== null || vvBenchmarks.length === 0}
+                    title={readOnly ? 'Viewer role cannot execute V&V benchmarks' : undefined}
                     className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white transition-colors shadow-sm"
                   >
                     {vvRunningId === 'all' ? (
@@ -793,7 +796,8 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onCl
                             <td className="py-3 px-3 text-center whitespace-nowrap">
                               <button
                                 onClick={() => handleRunVV(b.id)}
-                                disabled={vvRunningId !== null}
+                                disabled={readOnly || vvRunningId !== null}
+                                title={readOnly ? 'Viewer role cannot execute V&V benchmarks' : undefined}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600/90 hover:bg-sky-500 disabled:opacity-40 text-white text-[11px] font-bold transition-colors"
                               >
                                 {isThisRunning ? (

@@ -33,12 +33,18 @@ DEFAULT_BUCKET_LIMITS: Dict[str, int] = {
 _AUTH_PATHS = {
     "/api/enterprise/auth/login",
     "/api/enterprise/auth/register",
+    "/api/enterprise/auth/bootstrap",
+    "/api/enterprise/auth/change-password",
 }
 
 _COMPUTE_EXACT_PATHS = {
     "/api/run-simulation",
+    "/api/parametric-sweep",
+    "/api/mesh-generate",
     "/api/mesh-study",
     "/api/vv/run",
+    "/api/cad/extract-fluid",
+    "/api/cad/prepare-assembly",
     "/api/optimization/studies",
     "/api/optimization/adjoint",
     "/api/surrogate/train",
@@ -111,7 +117,7 @@ def classify_rate_limit_bucket(method: str, path: str) -> Optional[str]:
             return "compute"
         if clean_path.startswith("/api/optimization/studies/") and clean_path.endswith("/verify-best"):
             return "compute"
-        if clean_path.startswith("/api/surrogate/") and clean_path.endswith("/verify"):
+        if clean_path.startswith("/api/surrogate/") and clean_path.endswith(("/verify", "/verify-point")):
             return "compute"
     return "api"
 

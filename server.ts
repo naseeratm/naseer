@@ -267,8 +267,77 @@ async function generateWithModelFallback(client: GoogleGenAI, requestPayload: an
   throw lastError || new Error('فشلت جميع المحاولات مع نماذج التحليل الهندسية');
 }
 
-// API Route: Test API Key Health
+const ROLE_RANK: Record<string, number> = {
+  viewer: 1,
+  engineer: 2,
+  admin: 3,
+};
+
+async function verifyEnterpriseRole(
+  req: Request,
+  res: Response,
+  requiredRole: 'viewer' | 'engineer' | 'admin',
+): Promise<boolean> {
+  const isProd = process.env.NASEER_ENV === 'production';
+  const authHeader = String(req.headers['authorization'] || '').trim();
+  const headers: Record<string, string> = {};
+  if (authHeader) {
+    headers['authorization'] = authHeader;
+  }
+
+  try {
+    const meRes = await fetch(`${DEFAULT_PYTHON_URL}/api/enterprise/auth/me`, {
+      headers,
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!meRes.ok) {
+      res.status(meRes.status === 403 ? 403 : 401).json({
+        success: false,
+        code: 'UNAUTHORIZED',
+        error: `Authentication with '${requiredRole}' privileges is required.`,
+      });
+      return false;
+    }
+    const body: any = await meRes.json();
+    const authMode = String(body?.auth_mode || '').toLowerCase();
+    const actor = body?.actor || {};
+    const actorRole = String(actor.role || '').toLowerCase();
+    const authenticated = Boolean(actor.authenticated);
+
+    // Local dev bypass ONLY when FastAPI explicitly reports local_open AND NASEER_ENV !== production
+    if (!authenticated && !(authMode === 'local_open' && !isProd)) {
+      res.status(401).json({
+        success: false,
+        code: 'UNAUTHORIZED',
+        error: 'Valid Bearer token is required.',
+      });
+      return false;
+    }
+
+    const actualRank = ROLE_RANK[actorRole] || 0;
+    const neededRank = ROLE_RANK[requiredRole] || 99;
+    if (actualRank < neededRank) {
+      res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN',
+        error: `Insufficient privileges: requires '${requiredRole}', got '${actorRole || 'none'}'.`,
+      });
+      return false;
+    }
+    return true;
+  } catch {
+    res.status(503).json({
+      success: false,
+      code: 'AUTH_BACKEND_UNAVAILABLE',
+      error: 'Unable to verify enterprise session with FastAPI backend.',
+    });
+    return false;
+  }
+}
+
+// API Route: Test API Key Health (Engineer+ Authenticated)
 app.post('/api/keys/test', async (req: Request, res: Response) => {
+  if (!(await verifyEnterpriseRole(req, res, 'engineer'))) return;
   try {
     const { apiKey } = req.body;
     const testKey = (apiKey || req.headers['x-gemini-api-key'] || process.env.GEMINI_API_KEY || '') as string;
@@ -444,6 +513,79 @@ app.get('/api/cluster/deploy-script', (_req: Request, res: Response) => {
   return res.send(fs.readFileSync(filePath, 'utf-8'));
 });
 
+function getAllowedCloudHosts(): Set<string> {
+  const allowed = new Set<string>(['127.0.0.1', 'localhost']);
+  try {
+    const defaultHost = new URL(DEFAULT_PYTHON_URL).hostname.toLowerCase();
+    if (defaultHost) allowed.add(defaultHost);
+  } catch {
+    // ignore malformed default URL
+  }
+  const extra = (process.env.NASEER_CLOUD_ALLOWED_HOSTS || '').trim();
+  if (extra) {
+    for (const entry of extra.split(',')) {
+      const clean = entry.trim().toLowerCase();
+      if (clean) allowed.add(clean);
+    }
+  }
+  return allowed;
+}
+
+function isBlockedPrivateOrInternalHost(rawHost: string): boolean {
+  const host = (rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  const allowedHosts = getAllowedCloudHosts();
+  if (allowedHosts.has(host)) return false;
+
+  // Block cloud metadata and unspecified addresses
+  if (
+    host === '0.0.0.0' ||
+    host === '::' ||
+    host === '::1' ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata.goog'
+  ) {
+    return true;
+  }
+
+  // Block IPv4 private (RFC1918), link-local (169.254.0.0/16), loopback (127.0.0.0/8), CGNAT (100.64.0.0/10)
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const [a, b, c, d] = ipv4Match.slice(1).map((n) => Number(n));
+    if ([a, b, c, d].some((o) => !Number.isInteger(o) || o < 0 || o > 255)) return true;
+    if (a === 10) return true; // 10.0.0.0/8
+    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+    if (a === 192 && b === 168) return true; // 192.168.0.0/16
+    if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud metadata
+    if (a === 127 || a === 0) return true; // loopback / unspecified
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    return false;
+  }
+
+  // Block IPv6 private (fc00::/7) and link-local (fe80::/10) and IPv4-mapped addresses
+  if (host.includes(':')) {
+    if (
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe8') ||
+      host.startsWith('fe9') ||
+      host.startsWith('fea') ||
+      host.startsWith('feb') ||
+      host.startsWith('::ffff:')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  // Block non-allowlisted single-label Docker service hostnames & internal TLDs
+  if (!host.includes('.') || host.endsWith('.internal') || host.endsWith('.local') || host.endsWith('.localhost')) {
+    return true;
+  }
+
+  return false;
+}
+
 function validateCloudBackendUrl(rawUrl: string): { valid: boolean; normalized?: string; error?: string } {
   const trimmed = (rawUrl || '').trim().replace(/\/+$/, '');
   if (!trimmed) return { valid: false, error: 'الرجاء توفير رابط الخادم السحابي' };
@@ -456,25 +598,27 @@ function validateCloudBackendUrl(rawUrl: string): { valid: boolean; normalized?:
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return { valid: false, error: 'يُسمح فقط ببروتوكول http أو https لرابط الخادم' };
   }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === '169.254.169.254' ||
-    host.startsWith('169.254.') ||
-    host === 'metadata.google.internal' ||
-    host === 'metadata.goog' ||
-    host === '0.0.0.0' ||
-    host === '::' ||
-    host.startsWith('fe80:') ||
-    host.startsWith('fd00:ec2:')
-  ) {
-    return { valid: false, error: 'عنوان الخادم محظور لأسباب أمنية (نطاق بيانات سحابية داخلية غير مسموح)' };
+  if (isBlockedPrivateOrInternalHost(parsed.hostname)) {
+    return {
+      valid: false,
+      error: 'عنوان الخادم محظور لأسباب أمنية (شبكة داخلية/خاصة غير مدرجة في NASEER_CLOUD_ALLOWED_HOSTS)',
+    };
   }
   return { valid: true, normalized: `${parsed.protocol}//${parsed.host}` };
 }
 
-// Test Connection to a specified Cloud Backend URL
+// Test Connection to a specified Cloud Backend URL (Admin-only)
 app.post('/api/cloud/test-connection', async (req: Request, res: Response) => {
-  const check = validateCloudBackendUrl(req.body?.backendUrl || activeCloudUrl || '');
+  if (!(await verifyEnterpriseRole(req, res, 'admin'))) return;
+  const requestedUrl = req.body?.backendUrl;
+  if (process.env.NASEER_ENV === 'production' && requestedUrl && requestedUrl.trim().replace(/\/+$/, '') !== activeCloudUrl) {
+    return res.status(403).json({
+      success: false,
+      code: 'CLOUD_URL_LOCKED_IN_PRODUCTION',
+      error: 'Runtime cloud backend URL mutation is disabled when NASEER_ENV=production.',
+    });
+  }
+  const check = validateCloudBackendUrl(requestedUrl || activeCloudUrl || '');
   if (!check.valid || !check.normalized) {
     return res.status(400).json({ success: false, error: check.error || 'رابط غير صالح' });
   }
@@ -487,7 +631,9 @@ app.post('/api/cloud/test-connection', async (req: Request, res: Response) => {
 
     if (response.ok) {
       const data = await response.json();
-      activeCloudUrl = testUrl; // dynamically apply tested cloud endpoint
+      if (process.env.NASEER_ENV !== 'production') {
+        activeCloudUrl = testUrl; // dynamically apply tested cloud endpoint in non-production only
+      }
       return res.json({
         success: true,
         latencyMs,
@@ -513,8 +659,9 @@ app.post('/api/cloud/test-connection', async (req: Request, res: Response) => {
   }
 });
 
-// Update & Persist Cloud & License Configuration
+// Update & Persist Cloud & License Configuration (Admin-only)
 app.post('/api/cloud/config', async (req: Request, res: Response) => {
+  if (!(await verifyEnterpriseRole(req, res, 'admin'))) return;
   try {
     const {
       backendUrl,
@@ -527,11 +674,21 @@ app.post('/api/cloud/config', async (req: Request, res: Response) => {
     } = req.body || {};
 
     if (backendUrl && typeof backendUrl === 'string') {
-      const check = validateCloudBackendUrl(backendUrl);
+      const trimmedBackend = backendUrl.trim().replace(/\/+$/, '');
+      if (process.env.NASEER_ENV === 'production' && trimmedBackend !== activeCloudUrl) {
+        return res.status(403).json({
+          success: false,
+          code: 'CLOUD_URL_LOCKED_IN_PRODUCTION',
+          error: 'Runtime cloud backend URL mutation is disabled when NASEER_ENV=production.',
+        });
+      }
+      const check = validateCloudBackendUrl(trimmedBackend);
       if (!check.valid || !check.normalized) {
         return res.status(400).json({ success: false, error: check.error || 'رابط غير صالح' });
       }
-      activeCloudUrl = check.normalized;
+      if (process.env.NASEER_ENV !== 'production') {
+        activeCloudUrl = check.normalized;
+      }
     }
 
     activeLicenseConfig = {
@@ -554,8 +711,9 @@ app.post('/api/cloud/config', async (req: Request, res: Response) => {
   }
 });
 
-// Probe & Test HPC Cluster / External License Server Connectivity
+// Probe & Test HPC Cluster / External License Server Connectivity (Admin-only)
 app.post('/api/license/test', async (req: Request, res: Response) => {
+  if (!(await verifyEnterpriseRole(req, res, 'admin'))) return;
   const { host, port = 1055, licenseType = 'academic' } = req.body || {};
   const cleanHost = (host || activeLicenseConfig.licenseServerHost || '127.0.0.1')
     .replace(/^https?:\/\//, '')
@@ -566,9 +724,7 @@ app.post('/api/license/test', async (req: Request, res: Response) => {
   if (
     !cleanHost ||
     !/^[a-z0-9.\-]+$/.test(cleanHost) ||
-    cleanHost === '169.254.169.254' ||
-    cleanHost.startsWith('169.254.') ||
-    cleanHost === 'metadata.google.internal' ||
+    isBlockedPrivateOrInternalHost(cleanHost) ||
     !Number.isInteger(testPort) ||
     testPort < 1 ||
     testPort > 65535
@@ -747,8 +903,9 @@ app.post('/api/upload-model', async (req: Request, res: Response) => {
 });
 
 
-// API Route: Universal Multiphysics & Script/Files/Image Analysis
+// API Route: Universal Multiphysics & Script/Files/Image Analysis (Engineer+ Authenticated)
 app.post('/api/analyze-multiphysics', async (req: Request, res: Response) => {
+  if (!(await verifyEnterpriseRole(req, res, 'engineer'))) return;
   try {
     const client = getGeminiClient(req);
     if (!client) {
@@ -902,8 +1059,9 @@ Expected JSON shape:
   }
 });
 
-// Backward-compatible and updated route for engineering simulation consultant
+// Backward-compatible and updated route for engineering simulation consultant (Engineer+ Authenticated)
 app.post(['/api/supervisor-query', '/api/consultant-query'], async (req: Request, res: Response) => {
+  if (!(await verifyEnterpriseRole(req, res, 'engineer'))) return;
   try {
     const client = getGeminiClient(req);
     if (!client) {

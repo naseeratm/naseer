@@ -78,18 +78,27 @@ def _sanitize_identifier(name: str, fallback: str = "body") -> str:
     return cleaned[:48] or fallback
 
 
-def _get_uploads_dir(jobs_dir: Optional[Path] = None) -> Path:
+def _safe_ws_dir(workspace_id: Optional[str]) -> Optional[str]:
+    if not workspace_id:
+        return None
+    cleaned = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "_" for ch in str(workspace_id).strip())
+    return cleaned[:64] or None
+
+
+def _get_uploads_dir(jobs_dir: Optional[Path] = None, workspace_id: Optional[str] = None) -> Path:
     if jobs_dir is not None:
         uploads = Path(jobs_dir) / "uploads"
-        uploads.mkdir(parents=True, exist_ok=True)
-        return uploads
-    env_job_dir = os.getenv("NASEER_JOB_DIR")
-    if env_job_dir:
-        uploads = Path(env_job_dir) / "uploads"
-    elif Path("/app/jobs").exists():
-        uploads = Path("/app/jobs/uploads")
     else:
-        uploads = Path.cwd() / "jobs" / "uploads"
+        env_job_dir = os.getenv("NASEER_JOB_DIR")
+        if env_job_dir:
+            uploads = Path(env_job_dir) / "uploads"
+        elif Path("/app/jobs").exists():
+            uploads = Path("/app/jobs/uploads")
+        else:
+            uploads = Path.cwd() / "jobs" / "uploads"
+    ws_seg = _safe_ws_dir(workspace_id)
+    if ws_seg:
+        uploads = uploads / ws_seg
     uploads.mkdir(parents=True, exist_ok=True)
     return uploads
 
@@ -950,7 +959,8 @@ def extract_fluid_volume(
 
     cfg = dict(params or {})
     unit_override = cfg.get("unit_override")
-    uploads_dir = _get_uploads_dir(jobs_dir=jobs_dir)
+    ws_id = cfg.get("workspace_id")
+    uploads_dir = _get_uploads_dir(jobs_dir=jobs_dir, workspace_id=str(ws_id) if ws_id else None)
     out_filename = f"prepared_{norm_mode}_{_sanitize_stem(filename)}_{uuid.uuid4().hex[:8]}.brep"
     out_path = (uploads_dir / out_filename).resolve()
     meta_path = out_path.with_suffix(".json")
@@ -1234,6 +1244,7 @@ def prepare_multibody_assembly(
     conformal_cht: bool = True,
     unit_override: Optional[str] = None,
     jobs_dir: Optional[Path] = None,
+    workspace_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Prepare a multi-body CAD assembly in OpenCASCADE:
@@ -1244,7 +1255,7 @@ def prepare_multibody_assembly(
         `*CONTACT PAIR` / `*TIE` workflows with separate node IDs and named contact face groups.
     """
     fallback_names = _extract_step_solid_names(raw_bytes, filename)
-    uploads_dir = _get_uploads_dir(jobs_dir=jobs_dir)
+    uploads_dir = _get_uploads_dir(jobs_dir=jobs_dir, workspace_id=workspace_id)
     mode_tag = "conformal_cht" if conformal_cht else "disjoint_contact"
     out_filename = f"prepared_{mode_tag}_{_sanitize_stem(filename)}_{uuid.uuid4().hex[:8]}.brep"
     out_path = (uploads_dir / out_filename).resolve()

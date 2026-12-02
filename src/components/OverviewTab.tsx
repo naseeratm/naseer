@@ -50,9 +50,10 @@ interface OverviewTabProps {
   solverJobStatus?: 'idle' | 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   solverLogs?: string[];
   onSolverFailed?: (message: string) => void;
+  readOnly?: boolean;
 }
 
-export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, solverJobStatus = 'idle', solverLogs = [], onSolverFailed }) => {
+export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, solverJobStatus = 'idle', solverLogs = [], onSolverFailed, readOnly = false }) => {
   const isFEA = project.field === 'FEA';
   const isThermal = project.field === 'Thermal';
   const isCFD = project.field === 'CFD';
@@ -104,7 +105,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, 
   };
 
   const handleTriggerSolve = async () => {
-    if (!onRunSolver) return;
+    if (readOnly || !onRunSolver) return;
     setIsSolving(true);
     setSolveError(null);
     try {
@@ -307,9 +308,10 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, 
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={isSolving}
+                disabled={readOnly || !onRunSolver || isSolving}
+                title={readOnly ? 'Viewer role cannot execute simulations' : undefined}
                 onClick={handleTriggerSolve}
-                className="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-md shadow-sky-900/30 active:scale-95 disabled:opacity-50"
+                className="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-md shadow-sky-900/30 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isSolving ? (
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />

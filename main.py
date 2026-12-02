@@ -6,6 +6,7 @@ import json
 import math
 import os
 import shutil
+import tempfile
 import time
 import uuid
 import zipfile
@@ -25,7 +26,19 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, sta
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+try:
+    from fastapi.responses import FileResponse
+except ImportError:
+    FileResponse = Response  # type: ignore[assignment,misc]
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+try:
+    from starlette.background import BackgroundTask
+except ImportError:
+    class BackgroundTask:  # type: ignore[no-redef]
+        def __init__(self, func, *args, **kwargs):
+            self.func = func
+            self.args = args
+            self.kwargs = kwargs
 
 from backend.cad_occ import (
     HAS_GMSH,
@@ -580,7 +593,11 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 async def security_error_handler(request: Request, exc: SecurityError):
     return JSONResponse(
         status_code=exc.status_code,
-        content={"success": False, "code": "SECURITY_POLICY_VIOLATION", "error": exc.detail},
+        content={
+            "success": False,
+            "code": getattr(exc, "code", "SECURITY_POLICY_VIOLATION"),
+            "error": exc.detail,
+        },
     )
 
 
@@ -833,7 +850,13 @@ def _inspect_celery_cluster() -> Dict[str, Any]:
                 and worker_solvers["openfoam_adjoint_optimisation"].get("available")
             )
         ),
-        "optuna_available": HAS_OPTUNA,
+        "optuna_available": bool(
+            HAS_OPTUNA
+            or (
+                isinstance(worker_solvers.get("optuna"), dict)
+                and worker_solvers["optuna"].get("available")
+            )
+        ),
     }
 
 
@@ -1041,23 +1064,156 @@ async def cluster_status():
     return _inspect_celery_cluster()
 
 
+@app.get("/api/cloud/status")
+async def get_cloud_status(http_request: Request):
+    """Native authenticated FastAPI cloud/cluster status (production Caddy-compatible, Zero-Mock)."""
+    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    cluster = _inspect_celery_cluster()
+    solvers = cluster.get("solvers") if isinstance(cluster, dict) and isinstance(cluster.get("solvers"), dict) else {}
+    solvers_ready = sorted(
+        name
+        for name, info in solvers.items()
+        if (isinstance(info, dict) and bool(info.get("available"))) or (isinstance(info, bool) and info)
+    )
+    telemetry = sample_node_telemetry()
+    mem_total_gb = round(float(telemetry.get("memory_total_mb") or 0.0) / 1024.0, 2)
+    mem_used_mb = float(telemetry.get("memory_used_mb") or 0.0)
+    mem_free_gb = round(max(0.0, float(telemetry.get("memory_total_mb") or 0.0) - mem_used_mb) / 1024.0, 2)
+    backend_url = f"{http_request.url.scheme}://{http_request.url.netloc}" if http_request.url.netloc else "http://127.0.0.1:8000"
+    return {
+        "success": True,
+        "status": "online" if cluster.get("status") in ("ONLINE", "API_ONLY_NO_WORKER") else str(cluster.get("status") or "degraded").lower(),
+        "backend_url": backend_url,
+        "backendUrl": backend_url,
+        "isLocal": "127.0.0.1" in backend_url or "localhost" in backend_url,
+        "pythonConnected": True,
+        "pythonDetails": cluster,
+        "workers_online": int(cluster.get("workers_online") or 0),
+        "total_cluster_cores": int(cluster.get("total_cluster_cores") or os.cpu_count() or 1),
+        "solvers_ready": solvers_ready,
+        "auth_mode": security_service.auth_mode(),
+        "optuna_available": bool(cluster.get("optuna_available")),
+        "system": {
+            "platform": os.name,
+            "cpuCount": int(telemetry.get("cpu_cores") or os.cpu_count() or 1),
+            "totalMemoryGb": mem_total_gb,
+            "freeMemoryGb": mem_free_gb,
+            "usedMemoryPercent": int(round(float(telemetry.get("memory_percent") or 0.0))),
+        },
+    }
+
+
+@app.get("/api/implementation-checklist")
+async def get_implementation_checklist(http_request: Request, format: str = "json"):
+    """Return an honest, live-probed production readiness checklist (Zero-Mock)."""
+    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    cluster = _inspect_celery_cluster()
+    db_ok = _check_database_connectivity()
+    solvers = cluster.get("solvers") if isinstance(cluster.get("solvers"), dict) else {}
+
+    def _is_avail(key: str) -> bool:
+        entry = solvers.get(key)
+        return bool(entry.get("available")) if isinstance(entry, dict) else bool(entry)
+
+    checks = [
+        {"id": "database", "label": "PostgreSQL / SQLite Repository", "ready": db_ok, "detail": "SELECT 1 verified" if db_ok else "Unreachable"},
+        {"id": "redis", "label": "Redis Celery Broker & Heartbeats", "ready": bool(cluster.get("redis")), "detail": f"workers_online={cluster.get('workers_online', 0)}"},
+        {"id": "openfoam", "label": "OpenFOAM CFD/CHT/VOF Engine", "ready": _is_avail("openfoam"), "detail": str((solvers.get("openfoam") or {}).get("version") or "not detected")},
+        {"id": "calculix", "label": "CalculiX Structural/Thermal FEA Engine", "ready": _is_avail("calculix"), "detail": str((solvers.get("calculix") or {}).get("version") or "not detected")},
+        {"id": "elmer", "label": "ElmerFEM EM/Acoustics Engine", "ready": _is_avail("elmer"), "detail": str((solvers.get("elmer") or {}).get("version") or "not detected")},
+        {"id": "gmsh", "label": "Gmsh / OpenCASCADE CAD & Mesher", "ready": _is_avail("gmsh"), "detail": str((solvers.get("gmsh") or {}).get("version") or "not detected")},
+        {"id": "fsi_2way", "label": "preCICE 2-Way FSI Coupling", "ready": bool(solvers.get("fsi_2way_ready")), "detail": "ready" if solvers.get("fsi_2way_ready") else "not detected"},
+        {"id": "adjoint", "label": "OpenFOAM adjointOptimisationFoam", "ready": bool(cluster.get("adjoint_optimisation_ready")), "detail": "ready" if cluster.get("adjoint_optimisation_ready") else "not detected"},
+        {"id": "optuna", "label": "Optuna Bayesian Optimizer", "ready": bool(cluster.get("optuna_available")), "detail": str((solvers.get("optuna") or {}).get("version") or ("local" if HAS_OPTUNA else "not detected"))},
+        {"id": "auth", "label": "Enterprise Auth & RBAC", "ready": True, "detail": f"mode={security_service.auth_mode()}"},
+        {"id": "rate_limiter", "label": "Sliding-Window Rate Limiter", "ready": is_rate_limit_enabled(), "detail": "enabled" if is_rate_limit_enabled() else "disabled"},
+        {"id": "object_storage", "label": "Case Archive Storage", "ready": bool(object_storage.status().get("reachable")), "detail": str(object_storage.status().get("backend", "local"))},
+    ]
+    ready_count = sum(1 for item in checks if item["ready"])
+    generated_at = datetime.now(timezone.utc).isoformat()
+
+    md_lines = [
+        "# NASEER Universal CAE Studio — Live Verification Checklist",
+        f"Generated (UTC): {generated_at}",
+        f"Cluster Status: {cluster.get('status')} | Workers Online: {cluster.get('workers_online', 0)} | Auth Mode: {security_service.auth_mode()}",
+        "",
+        "| Check | Status | Live Probed Evidence |",
+        "|---|---|---|",
+    ]
+    for item in checks:
+        md_lines.append(f"| {item['label']} | {'PASS' if item['ready'] else 'NOT READY'} | {item['detail']} |")
+    markdown_text = "\n".join(md_lines) + "\n"
+
+    accept = (http_request.headers.get("accept") or "").lower()
+    if format.lower() in {"md", "markdown"} or ("text/markdown" in accept and "application/json" not in accept):
+        return Response(
+            content=markdown_text,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="NASEER_IMPLEMENTATION_PLAN_AND_VERIFICATION_CHECKLIST.md"'},
+        )
+
+    return {
+        "success": True,
+        "generated_at": generated_at,
+        "cluster_status": cluster.get("status"),
+        "workers_online": int(cluster.get("workers_online") or 0),
+        "auth_mode": security_service.auth_mode(),
+        "summary": {"ready": ready_count, "total": len(checks)},
+        "checks": checks,
+        "markdown": markdown_text,
+    }
+
+
+def _safe_workspace_segment(workspace_id: str) -> str:
+    cleaned = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "_" for ch in str(workspace_id or "ws-default").strip())
+    return cleaned[:64] or "ws-default"
+
+
 @app.post("/api/upload-model")
 async def upload_model(http_request: Request, file: UploadFile = File(...), directives: str = Form(default="")):
-    """Parse uploaded CAD/mesh/script (.stl, .step, .inp, .zip, .mac, .csv) and persist on shared workspace."""
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
-    raw = await file.read()
+    """Parse uploaded CAD/mesh/script (.stl, .step, .inp, .zip, .mac, .csv) and persist strictly inside tenant workspace."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
+    safe_ws = _safe_workspace_segment(ws_id)
+
+    try:
+        max_upload_mb = max(1, int(os.getenv("NASEER_MAX_UPLOAD_MB", "250")))
+    except ValueError:
+        max_upload_mb = 250
+    max_upload_bytes = max_upload_mb * 1024 * 1024
+
+    chunks = bytearray()
+    chunk_size = 1024 * 1024
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        chunks.extend(chunk)
+        if len(chunks) > max_upload_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail={
+                    "success": False,
+                    "code": "UPLOAD_TOO_LARGE",
+                    "error": f"Uploaded file exceeds maximum allowed size of {max_upload_mb} MB.",
+                },
+            )
+    raw = bytes(chunks)
     if not raw:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
-    upload_dir = Path(os.getenv("NASEER_JOB_DIR", "/app/jobs" if Path("/app/jobs").exists() else "jobs")) / "uploads"
+    upload_dir = Path(os.getenv("NASEER_JOB_DIR", "/app/jobs" if Path("/app/jobs").exists() else "jobs")) / "uploads" / safe_ws
     upload_dir.mkdir(parents=True, exist_ok=True)
     safe_name = Path(file.filename or "model.stl").name
-    stored_path = upload_dir / f"{uuid.uuid4().hex[:10]}_{safe_name}"
+    stored_path = (upload_dir / f"{uuid.uuid4().hex[:10]}_{safe_name}").resolve()
+    if not stored_path.is_relative_to(upload_dir.resolve()):
+        raise HTTPException(status_code=400, detail="Invalid upload filename")
     stored_path.write_bytes(raw)
 
-    parsed = parse_engineering_file(raw, safe_name)
+    parsed = await asyncio.to_thread(parse_engineering_file, raw, safe_name)
     return {
         "success": True,
+        "workspace_id": ws_id,
         "upload_id": stored_path.stem,
         "uploaded_file_path": str(stored_path),
         "filename": safe_name,
@@ -1074,11 +1230,11 @@ async def run_simulation(request: SimulationRequest, http_request: Request):
         require_role="engineer",
     )
     client_ip = http_request.client.host if http_request.client else "local"
+    ws_id = _actor_workspace(actor)
     payload = request.to_solver_payload()
-    _validate_request_cad_paths(payload)
+    _validate_request_cad_paths(payload, workspace_id=ws_id)
     physics_type = classify_physics(payload)
 
-    ws_id = _actor_workspace(actor)
     saas_store.check_compute_allowance(ws_id)
 
     if payload["execution_mode"] == "celery":
@@ -1522,17 +1678,26 @@ async def stream_job_status(task_id: str, http_request: Request, token: Optional
 
 
 @app.get("/api/telemetry/live")
-def get_live_hpc_telemetry():
-    """Return real OS/Docker CPU load, memory usage, and active job wall-clock time (Zero-Mock)."""
+def get_live_hpc_telemetry(http_request: Request):
+    """Return real OS/Docker CPU load, memory usage, and workspace-scoped active job wall-clock time (Zero-Mock)."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
     cluster = _inspect_celery_cluster()
     workers_online = int(cluster.get("workers_online", 0)) if isinstance(cluster, dict) else 0
     telemetry: Optional[Dict[str, Any]] = None
     source = "api_container"
 
-    # Prefer live worker telemetry from active running job metadata first (zero extra queue roundtrip)
+    # Prefer live worker telemetry from active running job metadata scoped strictly to caller's workspace
     active_job_info: Optional[Dict[str, Any]] = None
     try:
-        recent = job_repository.list()[:5]
+        try:
+            recent = job_repository.list(workspace_id=ws_id, limit=5)
+        except TypeError:
+            recent = [
+                j
+                for j in job_repository.list()
+                if str(j.get("workspace_id") or (j.get("input") or {}).get("workspace_id") or "ws-default") == ws_id
+            ][:5]
         for j in recent:
             st = str(j.get("status", "")).upper()
             if st in {"RUNNING", "QUEUED"}:
@@ -2075,29 +2240,67 @@ def _dispatch_volumetric_operation(
     return worker_resp
 
 
+def _safe_unlink(path_str: str) -> None:
+    try:
+        Path(path_str).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _build_case_zip_tempfile(case_path: Path, max_total_bytes: int) -> str:
+    tmp = tempfile.NamedTemporaryFile(prefix="naseer_case_export_", suffix=".zip", delete=False)
+    tmp_path = tmp.name
+    tmp.close()
+    total_bytes = 0
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for file_path in sorted(case_path.rglob("*")):
+                if not file_path.is_file() or file_path.is_symlink():
+                    continue
+                try:
+                    file_size = file_path.stat().st_size
+                except OSError:
+                    continue
+                if file_size > 100 * 1024 * 1024:
+                    continue
+                if total_bytes + file_size > max_total_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail={
+                            "success": False,
+                            "code": "EXPORT_ARCHIVE_TOO_LARGE",
+                            "error": f"Case archive exceeds export size cap ({max_total_bytes // (1024 * 1024)} MB).",
+                        },
+                    )
+                try:
+                    zf.write(file_path, arcname=str(file_path.relative_to(case_path)))
+                    total_bytes += file_size
+                except OSError:
+                    continue
+        return tmp_path
+    except Exception:
+        _safe_unlink(tmp_path)
+        raise
+
+
 @app.get("/api/jobs/{task_id}/export-case")
 async def export_job_case_archive(task_id: str, http_request: Request):
-    """Stream a ZIP archive of the real solver case directory (OpenFOAM/CalculiX/Elmer files, VTK, logs)."""
+    """Stream a disk-backed ZIP archive of the real solver case directory without buffering in RAM."""
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
     case_path = _resolve_confined_job_case_dir(task_id, workspace_id=_actor_workspace(actor))
 
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for file_path in sorted(case_path.rglob("*")):
-            if not file_path.is_file() or file_path.is_symlink():
-                continue
-            try:
-                if file_path.stat().st_size > 100 * 1024 * 1024:
-                    continue
-                zf.write(file_path, arcname=str(file_path.relative_to(case_path)))
-            except OSError:
-                continue
+    try:
+        max_export_mb = max(1, int(os.getenv("NASEER_MAX_EXPORT_ZIP_MB", "512")))
+    except ValueError:
+        max_export_mb = 512
+    tmp_path = await asyncio.to_thread(_build_case_zip_tempfile, case_path, max_export_mb * 1024 * 1024)
 
     short_id = "".join(ch for ch in task_id[:12] if ch.isalnum() or ch in "-_") or "case"
-    return Response(
-        content=buf.getvalue(),
+    return FileResponse(
+        path=tmp_path,
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="naseer-case-{short_id}.zip"'},
+        filename=f"naseer-case-{short_id}.zip",
+        background=BackgroundTask(_safe_unlink, tmp_path),
     )
 
 
@@ -2106,7 +2309,8 @@ async def post_volume_metadata_endpoint(task_id: str, http_request: Request):
     """Return real 3D volumetric bounds, cell/point counts, scalar/vector fields, and bad-cell coordinates."""
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
     case_path = _resolve_confined_job_case_dir(task_id, workspace_id=_actor_workspace(actor))
-    meta = _dispatch_volumetric_operation(
+    meta = await asyncio.to_thread(
+        _dispatch_volumetric_operation,
         "universal_dispatcher.post_volume_metadata",
         [str(case_path)],
         get_case_volume_metadata,
@@ -2124,7 +2328,8 @@ async def post_volume_surface_binary_endpoint(
     """Stream outer surface triangulated mesh (up to 1M triangles) in NSR1 binary container."""
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
     case_path = _resolve_confined_job_case_dir(task_id, workspace_id=_actor_workspace(actor))
-    blob = _dispatch_volumetric_operation(
+    blob = await asyncio.to_thread(
+        _dispatch_volumetric_operation,
         "universal_dispatcher.post_volume_surface_binary",
         [str(case_path), field],
         export_case_surface_binary,
@@ -2146,7 +2351,8 @@ async def post_volume_slice_binary_endpoint(
     """Compute a real 3D volumetric cutting-plane slice and stream NSR1 binary geometry."""
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
     case_path = _resolve_confined_job_case_dir(task_id, workspace_id=_actor_workspace(actor))
-    blob = _dispatch_volumetric_operation(
+    blob = await asyncio.to_thread(
+        _dispatch_volumetric_operation,
         "universal_dispatcher.post_volume_slice_binary",
         [str(case_path), request.axis.lower(), float(request.offset_ratio), request.field],
         compute_volumetric_slice,
@@ -2168,7 +2374,8 @@ async def post_volume_streamlines_binary_endpoint(
     """Integrate true 3D RK4 streamlines from real solver vector fields and stream NSR1 binary polylines."""
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
     case_path = _resolve_confined_job_case_dir(task_id, workspace_id=_actor_workspace(actor))
-    blob = _dispatch_volumetric_operation(
+    blob = await asyncio.to_thread(
+        _dispatch_volumetric_operation,
         "universal_dispatcher.post_volume_streamlines_binary",
         [
             str(case_path),
@@ -2197,7 +2404,8 @@ async def post_volume_isosurface_binary_endpoint(
     """Compute a real 3D scalar iso-surface contour and stream NSR1 binary mesh."""
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
     case_path = _resolve_confined_job_case_dir(task_id, workspace_id=_actor_workspace(actor))
-    blob = _dispatch_volumetric_operation(
+    blob = await asyncio.to_thread(
+        _dispatch_volumetric_operation,
         "universal_dispatcher.post_volume_isosurface_binary",
         [str(case_path), request.field, float(request.iso_value)],
         compute_volumetric_isosurface,
@@ -2230,8 +2438,8 @@ async def verify_job_provenance(task_id: str, http_request: Request):
     }
 
 
-def _resolve_confined_cad_upload_path(raw_path: str) -> Path:
-    """Validate that a CAD upload/prepared path stays strictly inside allowed job directories."""
+def _resolve_confined_cad_upload_path(raw_path: str, workspace_id: Optional[str] = None) -> Path:
+    """Validate that a CAD upload/prepared path stays strictly inside allowed tenant job directories."""
     cad_path = Path(raw_path).resolve()
     allowed_roots = [
         Path(p).resolve()
@@ -2243,7 +2451,8 @@ def _resolve_confined_cad_upload_path(raw_path: str) -> Path:
         )
         if p
     ]
-    if not any(cad_path == root or cad_path.is_relative_to(root) for root in allowed_roots):
+    matched_root = next((root for root in allowed_roots if cad_path == root or cad_path.is_relative_to(root)), None)
+    if matched_root is None:
         raise HTTPException(
             status_code=403,
             detail={
@@ -2252,6 +2461,40 @@ def _resolve_confined_cad_upload_path(raw_path: str) -> Path:
                 "error": "CAD path lies outside allowed job storage.",
             },
         )
+    if workspace_id is not None:
+        safe_ws = _safe_workspace_segment(workspace_id)
+        ws_upload_roots = [(root / "uploads" / safe_ws).resolve() for root in allowed_roots]
+        in_own_uploads = any(cad_path.is_relative_to(ws_root) for ws_root in ws_upload_roots)
+        if not in_own_uploads:
+            # Also permit files strictly inside a case directory owned by this workspace
+            owned_case = False
+            try:
+                ws_jobs = job_repository.list(workspace_id=workspace_id, limit=200)
+            except TypeError:
+                ws_jobs = [
+                    j
+                    for j in job_repository.list()
+                    if str(j.get("workspace_id") or (j.get("input") or {}).get("workspace_id") or "ws-default") == workspace_id
+                ]
+            for j in ws_jobs:
+                res = j.get("result") or {}
+                cdir = res.get("case_directory") or (res.get("data") or {}).get("case_directory")
+                if isinstance(cdir, str) and cdir.strip():
+                    try:
+                        if cad_path.is_relative_to(Path(cdir).resolve()):
+                            owned_case = True
+                            break
+                    except OSError:
+                        continue
+            if not owned_case:
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "success": False,
+                        "code": "CROSS_WORKSPACE_CAD_PATH",
+                        "error": "CAD path does not belong to the active workspace.",
+                    },
+                )
     if not cad_path.is_file():
         raise HTTPException(
             status_code=404,
@@ -2264,20 +2507,20 @@ def _resolve_confined_cad_upload_path(raw_path: str) -> Path:
     return cad_path
 
 
-def _validate_request_cad_paths(payload: Dict[str, Any]) -> None:
+def _validate_request_cad_paths(payload: Dict[str, Any], workspace_id: Optional[str] = None) -> None:
     """Enforce path confinement on any prepared_cad_path or uploaded_file_path supplied by a client."""
     for key in ("prepared_cad_path", "uploaded_file_path"):
         val = payload.get(key)
         if isinstance(val, str) and val.strip():
-            _resolve_confined_cad_upload_path(val.strip())
+            _resolve_confined_cad_upload_path(val.strip(), workspace_id=workspace_id)
 
 
-def _resolve_cad_request_bytes(payload: Dict[str, Any]) -> tuple[bytes, str]:
-    """Resolve raw CAD bytes and safe filename from confined path or base64 payload."""
-    _validate_request_cad_paths(payload)
+def _resolve_cad_request_bytes(payload: Dict[str, Any], workspace_id: Optional[str] = None) -> tuple[bytes, str]:
+    """Resolve raw CAD bytes and safe filename from tenant-confined path or base64 payload."""
+    _validate_request_cad_paths(payload, workspace_id=workspace_id)
     prepared_path = payload.get("prepared_cad_path")
     if isinstance(prepared_path, str) and prepared_path.strip():
-        resolved = _resolve_confined_cad_upload_path(prepared_path.strip())
+        resolved = _resolve_confined_cad_upload_path(prepared_path.strip(), workspace_id=workspace_id)
         return resolved.read_bytes(), resolved.name
 
     b64 = payload.get("cad_file_b64") or payload.get("cad_stl_b64")
@@ -2294,7 +2537,7 @@ def _resolve_cad_request_bytes(payload: Dict[str, Any]) -> tuple[bytes, str]:
 
     upload_path = payload.get("uploaded_file_path")
     if isinstance(upload_path, str) and upload_path.strip():
-        resolved = _resolve_confined_cad_upload_path(upload_path.strip())
+        resolved = _resolve_confined_cad_upload_path(upload_path.strip(), workspace_id=workspace_id)
         return resolved.read_bytes(), resolved.name
 
     raise HTTPException(
@@ -2367,14 +2610,16 @@ def _dispatch_cad_occ_operation(
 async def cad_inspect_endpoint(request: CadInspectRequest, http_request: Request):
     """Inspect STEP/IGES/BREP physical units, multi-body solids, and mating interfaces via OpenCASCADE."""
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
     client_ip = http_request.client.host if http_request.client else "local"
     payload = request.model_dump(mode="json")
-    raw_bytes, filename = _resolve_cad_request_bytes(payload)
+    payload["workspace_id"] = ws_id
+    raw_bytes, filename = _resolve_cad_request_bytes(payload, workspace_id=ws_id)
 
     security_service.record_audit(
         actor_email=actor["email"],
         actor_role=actor["role"],
-        workspace_id=actor.get("workspace_id", "ws-default"),
+        workspace_id=ws_id,
         action="cad.inspect",
         resource=f"cad:{filename}",
         status="allowed",
@@ -2382,7 +2627,8 @@ async def cad_inspect_endpoint(request: CadInspectRequest, http_request: Request
         ip_address=client_ip,
     )
 
-    res = _dispatch_cad_occ_operation(
+    res = await asyncio.to_thread(
+        _dispatch_cad_occ_operation,
         "universal_dispatcher.cad_inspect_assembly",
         payload,
         lambda: inspect_cad_assembly(raw_bytes, filename, unit_override=request.unit_override),
@@ -2394,14 +2640,16 @@ async def cad_inspect_endpoint(request: CadInspectRequest, http_request: Request
 async def cad_extract_fluid_endpoint(request: CadExtractFluidRequest, http_request: Request):
     """Extract an external wind-tunnel fluid enclosure or internal fluid cavity via OpenCASCADE Booleans."""
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
     client_ip = http_request.client.host if http_request.client else "local"
     payload = request.model_dump(mode="json")
-    raw_bytes, filename = _resolve_cad_request_bytes(payload)
+    payload["workspace_id"] = ws_id
+    raw_bytes, filename = _resolve_cad_request_bytes(payload, workspace_id=ws_id)
 
     security_service.record_audit(
         actor_email=actor["email"],
         actor_role=actor["role"],
-        workspace_id=actor.get("workspace_id", "ws-default"),
+        workspace_id=ws_id,
         action="cad.extract_fluid",
         resource=f"cad:{filename}",
         status="allowed",
@@ -2409,7 +2657,8 @@ async def cad_extract_fluid_endpoint(request: CadExtractFluidRequest, http_reque
         ip_address=client_ip,
     )
 
-    res = _dispatch_cad_occ_operation(
+    res = await asyncio.to_thread(
+        _dispatch_cad_occ_operation,
         "universal_dispatcher.cad_extract_fluid",
         payload,
         lambda: extract_fluid_volume(raw_bytes, filename, request.mode, payload),
@@ -2422,14 +2671,16 @@ async def cad_extract_fluid_endpoint(request: CadExtractFluidRequest, http_reque
 async def cad_prepare_assembly_endpoint(request: CadPrepareAssemblyRequest, http_request: Request):
     """Prepare a multi-body CAD assembly for Conformal CHT (occ.fragment) or Disjoint Contact."""
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
     client_ip = http_request.client.host if http_request.client else "local"
     payload = request.model_dump(mode="json")
-    raw_bytes, filename = _resolve_cad_request_bytes(payload)
+    payload["workspace_id"] = ws_id
+    raw_bytes, filename = _resolve_cad_request_bytes(payload, workspace_id=ws_id)
 
     security_service.record_audit(
         actor_email=actor["email"],
         actor_role=actor["role"],
-        workspace_id=actor.get("workspace_id", "ws-default"),
+        workspace_id=ws_id,
         action="cad.prepare_assembly",
         resource=f"cad:{filename}",
         status="allowed",
@@ -2437,7 +2688,8 @@ async def cad_prepare_assembly_endpoint(request: CadPrepareAssemblyRequest, http
         ip_address=client_ip,
     )
 
-    res = _dispatch_cad_occ_operation(
+    res = await asyncio.to_thread(
+        _dispatch_cad_occ_operation,
         "universal_dispatcher.cad_prepare_multibody",
         payload,
         lambda: prepare_multibody_assembly(
@@ -2446,6 +2698,7 @@ async def cad_prepare_assembly_endpoint(request: CadPrepareAssemblyRequest, http
             body_assignments=request.body_assignments,
             conformal_cht=request.conformal_cht,
             unit_override=request.unit_override,
+            workspace_id=ws_id,
         ),
         timeout=120.0,
     )
@@ -2455,17 +2708,18 @@ async def cad_prepare_assembly_endpoint(request: CadPrepareAssemblyRequest, http
 @app.post("/api/cad-preview")
 async def cad_preview_endpoint(request: CadPreviewRequest, http_request: Request):
     """Tessellate uploaded .STL/.STEP/.IGES/.INP/.MSH CAD via real Gmsh/meshio on Docker worker or local."""
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
     payload = request.model_dump(mode="json")
-    _validate_request_cad_paths(payload)
+    _validate_request_cad_paths(payload, workspace_id=ws_id)
     local_caps = probe_worker_capabilities()
     has_local_gmsh = bool(local_caps.get("gmsh", {}).get("available"))
     try:
         if has_local_gmsh:
-            preview_res = preview_cad_geometry(payload)
+            preview_res = await asyncio.to_thread(preview_cad_geometry, payload)
         else:
             task = celery_app.send_task("universal_dispatcher.preview_cad", args=[payload])
-            preview_res = task.get(timeout=45.0)
+            preview_res = await asyncio.to_thread(task.get, timeout=45.0)
         return {"success": True, **preview_res}
     except Exception as exc:
         return JSONResponse(
@@ -2480,7 +2734,8 @@ async def generate_mesh_endpoint(request: MeshGenerateRequest, http_request: Req
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
     ws_id = _actor_workspace(actor)
     payload = request.model_dump(mode="json")
-    _validate_request_cad_paths(payload)
+    _validate_request_cad_paths(payload, workspace_id=ws_id)
+    saas_store.check_compute_allowance(ws_id)
     if request.execution_mode == ExecutionMode.CELERY:
         task_id = str(uuid.uuid4())
         try:
@@ -2491,7 +2746,7 @@ async def generate_mesh_endpoint(request: MeshGenerateRequest, http_request: Req
             job_repository.update(task_id, status="FAILED", error=str(exc))
             return JSONResponse(status_code=503, content={"success": False, "code": "BROKER_UNAVAILABLE", "error": str(exc)})
     try:
-        mesh_res = call_gmsh_mesher(payload)
+        mesh_res = await asyncio.to_thread(call_gmsh_mesher, payload)
         return {"success": True, "mesh": mesh_res}
     except Exception as exc:
         return JSONResponse(status_code=500, content={"success": False, "code": "MESHER_FAILED", "error": str(exc)})
@@ -2504,6 +2759,8 @@ async def run_parametric_sweep(request: ParametricSweepRequest, http_request: Re
     ws_id = _actor_workspace(actor)
     client_ip = http_request.client.host if http_request.client else "local"
     base = request.to_solver_payload()
+    _validate_request_cad_paths(base, workspace_id=ws_id)
+    saas_store.check_compute_allowance(ws_id)
     param_name = base.pop("sweep_parameter", "velocity")
     values = base.pop("values", [])
     physics_type = classify_physics(base)
@@ -2575,8 +2832,11 @@ def mesh_study_key_results(simulation_type: str):
 @app.post("/api/mesh-study")
 def mesh_independence_study(request: MeshStudyRequest, http_request: Request):
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="engineer")
+    ws_id = _actor_workspace(actor)
     client_ip = http_request.client.host if http_request.client else "local"
     payload = request.to_solver_payload()
+    _validate_request_cad_paths(payload, workspace_id=ws_id)
+    saas_store.check_compute_allowance(ws_id)
     key_result = payload.pop("key_result", None)
     physics_type = classify_physics(payload)
 
@@ -2592,7 +2852,7 @@ def mesh_independence_study(request: MeshStudyRequest, http_request: Request):
                 task_id,
                 {
                     "action": "mesh_study",
-                    "workspace_id": _actor_workspace(actor),
+                    "workspace_id": ws_id,
                     "physics_type": physics_type,
                     "key_result": key_result,
                     **payload,
@@ -2662,8 +2922,9 @@ class VVRunRequest(BaseModel):
 
 
 @app.get("/api/vv/benchmarks")
-def get_vv_benchmarks():
+def get_vv_benchmarks(http_request: Request):
     """Return the 6 canonical ASME/NAFEMS/NASA TMR benchmarks with live solver binary availability."""
+    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
     cluster = _inspect_celery_cluster()
     solvers = cluster.get("solvers") if isinstance(cluster, dict) else probe_worker_capabilities()
     return {
@@ -2681,6 +2942,8 @@ def run_vv_benchmarks_endpoint(request: VVRunRequest, http_request: Request):
         http_request.headers.get("authorization"),
         require_role="engineer",
     )
+    ws_id = _actor_workspace(actor)
+    saas_store.check_compute_allowance(ws_id)
     client_ip = http_request.client.host if http_request.client else "local"
     bid = (request.benchmark_id or "all").strip()
     if bid.lower() == "all":
@@ -2866,8 +3129,9 @@ def get_enterprise_me(http_request: Request):
 
 @app.get("/api/enterprise/users")
 def list_enterprise_users(http_request: Request):
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
-    return {"success": True, "users": security_service.list_users()}
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
+    ws_id = _actor_workspace(actor)
+    return {"success": True, "users": security_service.list_users(workspace_id=ws_id)}
 
 
 @app.post("/api/enterprise/users")
@@ -2888,11 +3152,13 @@ def create_enterprise_user(body: CreateUserRequest, http_request: Request):
 @app.patch("/api/enterprise/users/{user_id}/role")
 def update_enterprise_user_role(user_id: str, body: UpdateRoleRequest, http_request: Request):
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
+    ws_id = _actor_workspace(actor)
     client_ip = http_request.client.host if http_request.client else "local"
     user = security_service.update_user_role(
         user_id=user_id,
         new_role=body.role,
         actor=actor,
+        workspace_id=ws_id,
         ip_address=client_ip,
     )
     return {"success": True, "user": user}
@@ -2900,17 +3166,38 @@ def update_enterprise_user_role(user_id: str, body: UpdateRoleRequest, http_requ
 
 @app.get("/api/enterprise/audit-logs")
 def get_enterprise_audit_logs(http_request: Request, limit: int = 100):
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
-    return {"success": True, "logs": security_service.list_audit_logs(limit=limit)}
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
+    ws_id = _actor_workspace(actor)
+    return {"success": True, "logs": security_service.list_audit_logs(limit=limit, workspace_id=ws_id)}
 
 
 @app.get("/api/enterprise/storage/status")
 def get_enterprise_storage_status(http_request: Request):
-    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    ws_id = _actor_workspace(actor)
+    try:
+        ws_jobs = job_repository.list(workspace_id=ws_id, limit=500)
+    except TypeError:
+        ws_jobs = [
+            j
+            for j in job_repository.list()
+            if str(j.get("workspace_id") or (j.get("input") or {}).get("workspace_id") or "ws-default") == ws_id
+        ]
+    ws_task_ids = {str(j.get("task_id") or "") for j in ws_jobs if j.get("task_id")}
+    all_archives = object_storage.list_archives(limit=200)
+    scoped_archives = []
+    for item in all_archives:
+        archive_name = str(item.get("archive_name") or "")
+        uri = str(item.get("uri") or "")
+        # Match either workspace-prefixed URI or archive filename `<task_id>_<timestamp>.zip` for an owned job
+        if f"/{ws_id}/" in uri or any(archive_name.startswith(f"{tid}_") for tid in ws_task_ids):
+            scoped_archives.append(item)
+            if len(scoped_archives) >= 50:
+                break
     return {
         "success": True,
         "storage": object_storage.status(),
-        "archives": object_storage.list_archives(limit=50),
+        "archives": scoped_archives,
     }
 
 
@@ -3415,13 +3702,15 @@ def admin_reset_enterprise_user_password(
 
 @app.patch("/api/enterprise/users/{user_id}/status")
 def update_enterprise_user_status(user_id: str, body: UpdateUserStatusRequest, http_request: Request):
-    """Admin-only: activate or deactivate a user account."""
+    """Admin-only: activate or deactivate a user account within the caller's workspace."""
     actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
+    ws_id = _actor_workspace(actor)
     client_ip = http_request.client.host if http_request.client else "local"
     user = security_service.set_user_active(
         user_id=user_id,
         is_active=body.is_active,
         actor=actor,
+        workspace_id=ws_id,
         ip_address=client_ip,
     )
     return {"success": True, "user": user}

@@ -27,6 +27,7 @@ interface ValidationTabProps {
   project: ThesisProject;
   onSetReferenceData?: (data: ReferenceDataSet | undefined) => void;
   onSetProfile?: (profile: ProfileSpec) => void;
+  readOnly?: boolean;
 }
 
 type ValidationMode = 'field' | 'parametric';
@@ -79,7 +80,14 @@ const NumberField: React.FC<{ id: string; label: string; value: number; onCommit
   );
 };
 
-export const ValidationTab: React.FC<ValidationTabProps> = ({ project, onSetReferenceData, onSetProfile }) => {
+export const ValidationTab: React.FC<ValidationTabProps> = ({
+  project,
+  onSetReferenceData: rawSetReferenceData,
+  onSetProfile: rawSetProfile,
+  readOnly = false,
+}) => {
+  const onSetReferenceData = readOnly ? undefined : rawSetReferenceData;
+  const onSetProfile = readOnly ? undefined : rawSetProfile;
   const hasRun = hasRealSimulationRun(project);
   const reference = project.referenceData;
   const fileRef = useRef<HTMLInputElement | null>(null);

@@ -22,6 +22,7 @@ interface MeshStudyTabProps {
   onRunMeshStudy?: (keyResultId: string) => Promise<void>;
   meshStudyRunning?: boolean;
   meshStudyError?: string | null;
+  readOnly?: boolean;
 }
 
 const fmt = (value: number | null | undefined) => (value === null || value === undefined ? '—' : formatNumber(value));
@@ -40,6 +41,7 @@ export const MeshStudyTab: React.FC<MeshStudyTabProps> = ({
   onRunMeshStudy,
   meshStudyRunning = false,
   meshStudyError = null,
+  readOnly = false,
 }) => {
   const report = useMemo(() => (hasRealSimulationRun(project) ? buildRealReport(project) : null), [project]);
   const study = isCurrentMeshStudy(project.meshStudyResult) ? project.meshStudyResult : undefined;
@@ -136,8 +138,9 @@ export const MeshStudyTab: React.FC<MeshStudyTabProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => selected && onRunMeshStudy?.(selected)}
-            disabled={!onRunMeshStudy || meshStudyRunning || !selected}
+            onClick={() => !readOnly && selected && onRunMeshStudy?.(selected)}
+            disabled={readOnly || !onRunMeshStudy || meshStudyRunning || !selected}
+            title={readOnly ? 'Viewer role cannot launch mesh independence studies' : undefined}
             className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-[12px] font-semibold text-white transition-colors hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {meshStudyRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
@@ -151,7 +154,7 @@ export const MeshStudyTab: React.FC<MeshStudyTabProps> = ({
             id="mesh-key-result"
             value={selected}
             onChange={(event) => setSelected(event.target.value)}
-            disabled={keyResults.length === 0 || meshStudyRunning}
+            disabled={readOnly || keyResults.length === 0 || meshStudyRunning}
             className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-[12px] text-slate-200 focus:border-sky-500 focus:outline-none disabled:opacity-50"
           >
             {keyResults.map((k) => (
