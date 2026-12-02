@@ -609,31 +609,6 @@ export default function App() {
     }
   };
 
-  const handleDownloadImplementationChecklist = async () => {
-    try {
-      const res = await fetch('/api/implementation-checklist?format=markdown', {
-        headers: withEnterpriseAuthHeaders(),
-      });
-      if (!res.ok) throw new Error(`Failed to fetch checklist (${res.status})`);
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'NASEER_IMPLEMENTATION_PLAN_AND_VERIFICATION_CHECKLIST.md';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      notify('تم تنزيل ملف خطة التطوير المنفذة وقائمة التشييك (.md)', 3500);
-    } catch (error) {
-      solver.recordIssue(
-        error instanceof Error ? error.message : 'Checklist download failed',
-        'warning',
-      );
-      solver.setConsoleTab('errors');
-    }
-  };
-
   const runExport = async (kind: 'word' | 'html' | 'latex' | 'csv') => {
     if (!currentProject) return;
     try {
@@ -880,14 +855,6 @@ export default function App() {
       id: 'export',
       label: t.menuExport,
       items: [
-        {
-          id: 'plan-md',
-          label: 'Implementation Plan & Checklist (.md)',
-          icon: <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />,
-          onClick: handleDownloadImplementationChecklist,
-          disabled: false,
-          title: 'Download platform engineering verification checklist (.md)',
-        },
         {
           id: 'solver-zip',
           label: t.solverZip,

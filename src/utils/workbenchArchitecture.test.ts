@@ -358,6 +358,21 @@ describe('Surgical UI/UX, RBAC & Industrial Polish Architecture Invariants', () 
     const consoleSource = readRepoFile('src/components/SolverConsole.tsx');
     assert.match(consoleSource, /tr\.consoleLogs/, 'SolverConsole must localize console tab labels via i18n');
   });
+
+  it('does not expose internal implementation checklist endpoints or .md checklist exports in the client UI', () => {
+    const appSource = readRepoFile('src/App.tsx');
+    assert.doesNotMatch(
+      appSource,
+      /\/api\/implementation-checklist/,
+      'App.tsx must not reference /api/implementation-checklist in client-facing UI',
+    );
+    assert.doesNotMatch(
+      appSource,
+      /handleDownloadImplementationChecklist|plan-md|Implementation Plan & Checklist|\.md['")\]\s]/,
+      'App.tsx must not expose internal .md checklist exports in the Export menu',
+    );
+  });
 });
+
 
 
