@@ -374,5 +374,93 @@ describe('Surgical UI/UX, RBAC & Industrial Polish Architecture Invariants', () 
   });
 });
 
+describe('Final Commercial Branding, Layout & UI Polish Invariants', () => {
+  it('uses NASEER CAE branding and renders Cancel only while isRunning to prevent header clipping', () => {
+    const headerSource = readRepoFile('src/components/StudioHeader.tsx');
+    assert.match(
+      headerSource,
+      /NASEER\s*<span[^>]*>CAE<\/span>/,
+      'StudioHeader must use concise "NASEER CAE" branding',
+    );
+    assert.doesNotMatch(
+      headerSource,
+      /Universal CAE Studio/,
+      'StudioHeader must not render the long "Universal CAE Studio" brand label',
+    );
+    assert.match(
+      headerSource,
+      /\{isRunning\s*&&\s*\([\s\S]{0,600}tr\.cancelSimulation/,
+      'StudioHeader must render Cancel button only while isRunning is true',
+    );
+    assert.match(
+      headerSource,
+      /hidden xl:flex min-w-0 flex-1 items-center gap-1\.5 overflow-hidden/,
+      'StudioHeader project title wrapper must be gated at xl:flex with overflow-hidden',
+    );
+
+    const i18nSource = readRepoFile('src/utils/i18n.ts');
+    assert.match(i18nSource, /menuInfrastructure:\s*'Cluster'/, 'EN 4th menu label must be Cluster');
+    assert.match(i18nSource, /menuInfrastructure:\s*'الحوسبة'/, 'AR 4th menu label must be الحوسبة');
+  });
+
+  it('keeps CleanWorkspaceHome free of hardcoded Arabic tutorial stages and supports bilingual locale', () => {
+    const homeSource = readRepoFile('src/components/CleanWorkspaceHome.tsx');
+    assert.match(homeSource, /locale\?:\s*StudioLocale/, 'CleanWorkspaceHome must accept optional locale prop');
+    for (const forbidden of ['WORKFLOW_STAGES', 'دليل دورة حياة', 'قاعدة الضبط']) {
+      assert.ok(
+        !homeSource.includes(forbidden),
+        `CleanWorkspaceHome must not contain hardcoded tutorial string "${forbidden}"`,
+      );
+    }
+    const appSource = readRepoFile('src/App.tsx');
+    assert.match(
+      appSource,
+      /<CleanWorkspaceHome[\s\S]{0,120}locale=\{locale\}/,
+      'App.tsx must pass locale={locale} into CleanWorkspaceHome',
+    );
+  });
+
+  it('removes simscale_cae_platform_audit.md and internal Zero-Mock jargon from user-facing UI', () => {
+    const auditSource = readRepoFile('src/components/AuditReportModal.tsx');
+    assert.doesNotMatch(
+      auditSource,
+      /simscale_cae_platform_audit\.md/,
+      'AuditReportModal must not reference simscale_cae_platform_audit.md',
+    );
+    assert.doesNotMatch(
+      auditSource,
+      /activeTab\s*===\s*['"]simscale['"]/,
+      'AuditReportModal must not include the removed simscale tab',
+    );
+    assert.doesNotMatch(auditSource, /zero-mock/i, 'AuditReportModal must not display Zero-Mock strings');
+
+    for (const relPath of [
+      'src/components/PhysicsAiTab.tsx',
+      'src/components/OptimizationTab.tsx',
+      'src/components/MeshGenerativeTool.tsx',
+    ]) {
+      const content = readRepoFile(relPath);
+      assert.doesNotMatch(
+        content,
+        /zero-mock/i,
+        `${relPath} must contain zero user-facing Zero-Mock strings`,
+      );
+    }
+
+    const mapsSource = readRepoFile('src/utils/postProcessingMaps.ts');
+    assert.match(
+      mapsSource,
+      /fillText\('NASEER CAE · 3D Post-Processing Snapshot'/,
+      'postProcessingMaps.ts must use clean "NASEER CAE · 3D Post-Processing Snapshot" watermark',
+    );
+    assert.doesNotMatch(
+      mapsSource,
+      /fillText\([^)]*zero-mock/i,
+      'postProcessingMaps.ts snapshot watermark must not contain Zero-Mock',
+    );
+  });
+});
+
+
 
 

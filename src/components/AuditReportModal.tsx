@@ -12,7 +12,6 @@ import {
   CheckCircle2,
   AlertTriangle,
   FileText,
-  Boxes,
   Play,
   RefreshCw,
   Award,
@@ -122,33 +121,33 @@ const formatLiveSolverVersion = (
 };
 
 export const buildPlatformAuditReport = (liveStatus: LiveCloudStatus | null): string => {
-  const endpoint = liveStatus?.config?.backendUrl || 'http://127.0.0.1:8000';
+  const endpoint = liveStatus?.config?.backendUrl || 'Compute Cluster Gateway';
   const connectionState = liveStatus?.pythonConnected
-    ? `متصل بالخادم الحي (${endpoint}) — Workers: ${liveStatus.pythonDetails?.workers_online ?? '—'}`
-    : 'بانتظار الاتصال بحاوية Docker (:8000) — Version probed live when Docker worker is online';
+    ? `متصل بعنقود الحوسبة الحي (${endpoint}) — Workers: ${liveStatus.pythonDetails?.workers_online ?? '—'}`
+    : 'بانتظار الاتصال بعنقود الحوسبة — Version probed live when compute worker is online';
 
   const openfoamVer = formatLiveSolverVersion(liveStatus, 'openfoam');
   const calculixVer = formatLiveSolverVersion(liveStatus, 'calculix');
   const gmshVer = formatLiveSolverVersion(liveStatus, 'gmsh');
   const elmerVer = formatLiveSolverVersion(liveStatus, 'elmer');
 
-  return `# تقرير التدقيق الهندسي الشامل: التوجيه الصارم نحو حاويات المحاكاة Docker (:8000)
+  return `# ASME V&V 20 Numerical Verification & Solver Integrity Report
 
-**المشروع:** منصة NASEER Universal CAE Studio  
+**المنصة:** NASEER CAE  
 **حالة الاتصال الحي:** ${connectionState}  
-**السياسة العددية:** موجهة بالكامل نحو حاويات Docker (:8000) مع سياسة Zero-Mock الصارمة
+**المعيار العددي:** ASME V&V 20 Numerical Verification & Solver Integrity
 
 ---
 
 ## 1. ملخص البنية التحتية المعتمدة
 
-1. **الفيو-بورت المركزي (Interactive3DViewport):**
-   * محرك Three.js WebGL تفاعلي كامل يعرض هندسة المجسم والشبكة والبيانات الحقلية الثلاثية الأبعاد (vtk_data) وأسهم المتجهات ومجس فحص القيم عند النقر على النماذج الحقيقية.
+1. **العارض ثلاثي الأبعاد (Interactive3DViewport):**
+   * محرك Three.js WebGL تفاعلي يعرض هندسة المجسم والشبكة والبيانات الحقلية الثلاثية الأبعاد (vtk_data) وأسهم المتجهات ومجس فحص القيم عند النقر على النماذج الحقيقية.
 
-2. **بوابة التوجيه الصارم (Port 3000 -> Docker Port 8000):**
-   * جميع مهام المحاكاة والتشبيك والمسح البارامتري وحزمة التحقق الدولية V&V تُوجَّه من بوابة Express (:3000) مباشرة إلى FastAPI / Celery / Redis على المنفذ :8000 بدون أي محرك احتياطي صامت أو أرقام عشوائية.
+2. **بوابة الحوسبة الموزعة (Compute Cluster Gateway):**
+   * جميع مهام المحاكاة والتشبيك والمسح البارامتري وحزمة التحقق الدولية V&V تُنفَّذ مباشرة عبر عنقود الحوسبة الموزع (FastAPI / Celery / Redis) باستخدام المحركات الفيزيائية الحقيقية فقط.
 
-3. **حزمة المحركات الفيزيائية الحقيقية داخل Docker (إصدارات مفحوصة حياً عبر /api/health):**
+3. **حزمة المحركات الفيزيائية المعتمدة (إصدارات مفحوصة حياً عبر /api/health):**
    * **OpenFOAM** (${openfoamVer}): الموائع غير القابلة والانضغاطية (simpleFoam / rhoSimpleFoam) والديناميكا الهوائية الخارجية (snappyHexMesh) والاقتران الحراري (chtMultiRegionFoam) وتعدد الأطوار (interFoam).
    * **CalculiX (ccx)** (${calculixVer}): التحليل الإنشائي الساكن والديناميكي والانبعاج والإجهاد الحراري (C3D8 / C3D20R / C3D8T / SPOOLES).
    * **Gmsh + meshio** (${gmshVer}): التشبيك الثلاثي الأبعاد التلقائي لملفات STL / STEP والنطاقات البارامترية.
@@ -156,21 +155,18 @@ export const buildPlatformAuditReport = (liveStatus: LiveCloudStatus | null): st
 `;
 };
 
-export const SIMSCALE_AUDIT_REPORT_TEXT = buildPlatformAuditReport(null);
+export const AUDIT_REPORT_TEXT = `# ASME V&V 20 Numerical Verification & Solver Integrity
+## Platform Verification & Solver Routing Status
 
-export const AUDIT_REPORT_TEXT = `# وثيقة التدقيق المعماري والنزاهة العددية (Zero-Mock Architecture)
-## System Architecture & Solver Routing Verification
-معرف البنية: NASEER-CAE-DOCKER-PORT8000  
-
-### ركائز التحقق والنزاهة:
-1. عدم وجود أي محاكاة صامتة أو قيم محاكاة مولدة بـ Math.random() عند انقطاع حاوية Docker.
-2. فحص جاهزية المحركات الحي عبر المسار GET /api/health (OpenFOAM, CalculiX, Gmsh, ElmerFEM, Redis, Celery Workers) مع تعطيل كل محللات البايثون البديلة.
+### ركائز التحقق والنزاهة العددية:
+1. تنفيذ جميع الحلول عبر المحركات الفيزيائية الفعلية المعتمدة دون أي قيم تقديرية عند انقطاع الاتصال بعنقود الحوسبة.
+2. فحص جاهزية المحركات الحي عبر المسار GET /api/health (OpenFOAM, CalculiX, Gmsh, ElmerFEM, Redis, Celery Workers).
 3. استقلالية الشبكة Roache GCI (ASME V&V 20) محسوبة فعلياً من ثلاث جولات تشغيل للمحرك عبر POST /api/mesh-study مع دعم تشبيك STEP/STL.
 4. حزمة الاختبارات القياسية الدولية V&V (ASME V&V 20 / NAFEMS / NASA TMR / ElmerFEM) عبر GET /api/vv/benchmarks و POST /api/vv/run لإصدار شهادة تحقق موقّعة ببصمة SHA-256 من المخرجات الفعلية فقط.
 `;
 
 export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onClose, readOnly = false }) => {
-  const [activeTab, setActiveTab] = useState<'vv' | 'simscale' | 'system'>('vv');
+  const [activeTab, setActiveTab] = useState<'vv' | 'system'>('vv');
   const [copied, setCopied] = useState(false);
   const [liveStatus, setLiveStatus] = useState<LiveCloudStatus | null>(null);
 
@@ -207,7 +203,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onCl
       .catch((err: any) => {
         setVvBenchmarks([]);
         setVvError(
-          `تعذر تحميل قائمة اختبارات V&V من حاوية Docker (:8000): ${err?.message || String(err)} — شغّل Docker Compose للتحقق الحي.`,
+          `تعذر تحميل قائمة اختبارات V&V من عنقود الحوسبة: ${err?.message || String(err)} — تحقق من اتصال خادم المحاكاة للتحقق الحي.`,
         );
       })
       .finally(() => setVvLoadingCatalog(false));
@@ -379,9 +375,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onCl
   const currentText =
     activeTab === 'vv'
       ? vvCertificateMd || platformAuditText
-      : activeTab === 'simscale'
-        ? platformAuditText
-        : AUDIT_REPORT_TEXT;
+      : `${platformAuditText}\n\n${AUDIT_REPORT_TEXT}`;
 
   const handleCopy = () => {
     navigator.clipboard.writeText(currentText);
@@ -394,9 +388,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onCl
       triggerDownload(vvCertificateMd, 'VV_VERIFICATION_CERTIFICATE.md', 'text/markdown;charset=utf-8;');
       return;
     }
-    const filename =
-      activeTab === 'simscale' ? 'simscale_cae_platform_audit.md' : 'technical_audit_and_completeness_report.md';
-    triggerDownload(currentText, filename, 'text/markdown;charset=utf-8;');
+    triggerDownload(currentText, 'naseer_vv_platform_verification.md', 'text/markdown;charset=utf-8;');
   };
 
   const handleDownloadJson = () => {
@@ -432,14 +424,14 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onCl
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base sm:text-lg font-bold text-white">
-                  مركز التدقيق وشهادة التحقق الدولية (Live Docker Audit & V&amp;V)
+                  ASME V&amp;V 20 Numerical Verification &amp; Solver Integrity
                 </h2>
                 <span className="px-2 py-0.5 rounded-md text-[11px] font-mono font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40">
-                  Zero-Mock Strict Mode
+                  Verified Physics Engine
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                تشغيل حي لاختبارات ASME V&amp;V 20 / NAFEMS / NASA TMR على حاويات Docker (:8000) وإصدار شهادة تحقق موقّعة
+                تشغيل حي لاختبارات ASME V&amp;V 20 / NAFEMS / NASA TMR على عنقود الحوسبة وإصدار شهادة تحقق موقّعة
               </p>
             </div>
           </div>
@@ -492,18 +484,6 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onCl
           </button>
 
           <button
-            onClick={() => setActiveTab('simscale')}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg font-bold transition-all ${
-              activeTab === 'simscale'
-                ? 'bg-sky-500/20 text-sky-200 border border-sky-500/40 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-            }`}
-          >
-            <Boxes className="w-3.5 h-3.5 text-sky-400" />
-            <span>بنية المنصة وربط المحركات (:8000)</span>
-          </button>
-
-          <button
             onClick={() => setActiveTab('system')}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg font-bold transition-all ${
               activeTab === 'system'
@@ -512,7 +492,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onCl
             }`}
           >
             <FileText className="w-3.5 h-3.5 text-emerald-400" />
-            <span>وثيقة النزاهة العددية (Zero-Mock Policy)</span>
+            <span>Platform Verification &amp; Solver Status</span>
           </button>
         </div>
 
@@ -524,7 +504,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onCl
             ) : (
               <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             )}
-            <span>Docker (:8000): {liveStatus?.pythonConnected ? 'ONLINE' : 'OFFLINE'}</span>
+            <span>Compute Cluster: {liveStatus?.pythonConnected ? 'ONLINE' : 'OFFLINE'}</span>
           </div>
           <div className="flex items-center gap-2 text-slate-300">
             <Code2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
@@ -692,13 +672,13 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onCl
                       <tr>
                         <td colSpan={7} className="py-8 text-center text-slate-400">
                           <Loader2 className="w-5 h-5 animate-spin inline-block ml-2" />
-                          جارٍ فحص جاهزية المحركات وقائمة الاختبارات من Docker (:8000)...
+                          جارٍ فحص جاهزية المحركات وقائمة الاختبارات من عنقود الحوسبة...
                         </td>
                       </tr>
                     ) : vvBenchmarks.length === 0 ? (
                       <tr>
                         <td colSpan={7} className="py-8 text-center text-slate-400">
-                          لا تتوفر قائمة اختبارات حالياً — تأكد من تشغيل حاوية FastAPI على المنفذ :8000 ثم اضغط «تحديث الحالة».
+                          لا تتوفر قائمة اختبارات حالياً — تأكد من اتصال عنقود الحوسبة ثم اضغط «تحديث الحالة».
                         </td>
                       </tr>
                     ) : (
@@ -834,8 +814,8 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ isOpen, onCl
         {/* Footer Actions */}
         <div className="flex items-center justify-between px-6 py-3 border-t border-slate-800 bg-slate-950/80">
           <span className="text-xs text-slate-400 font-mono">
-            Endpoint:{' '}
-            <code className="text-sky-400">{liveStatus?.config?.backendUrl || 'http://127.0.0.1:8000'}</code>
+            Compute Cluster:{' '}
+            <code className="text-sky-400">{liveStatus?.pythonConnected ? 'Connected' : 'Standby'}</code>
           </span>
           <div className="flex items-center gap-2">
             <button

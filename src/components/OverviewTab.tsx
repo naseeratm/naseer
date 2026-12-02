@@ -195,8 +195,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, 
       details: hasCompletedRun
         ? `اكتمل الحل في التكرار ${currentIter || '—'} عبر ${project.normalizedSolverResult?.solver || 'Docker Engine'}`
         : isActivelyRunning
-        ? `جاري التنفيذ عبر حاوية Docker (:8000) — ${solverJobStatus}`
-        : 'بانتظار تشغيل المحاكاة على Docker (:8000)',
+        ? `جاري التنفيذ عبر عنقود الحوسبة — ${solverJobStatus}`
+        : 'بانتظار تشغيل المحاكاة على عنقود الحوسبة',
     },
     {
       id: 'wb_res',
@@ -366,7 +366,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, 
                 </span>
                 <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-500/30">
                   <Cpu className="w-3 h-3 text-emerald-400" />
-                  {project.activeSolverBadge || project.normalizedSolverResult?.solver || project.softwareType || 'Docker CAE Engine (:8000)'}
+                  {project.activeSolverBadge || project.normalizedSolverResult?.solver || project.softwareType || 'Compute Cluster Engine'}
                 </span>
               </div>
             </div>
@@ -749,7 +749,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, 
               </div>
             ) : (
               <div className="bg-slate-950/80 p-5 rounded-2xl border border-slate-800 text-xs text-slate-400">
-                شغّل المحاكاة على حاوية Docker (:8000) لعرض القيم الفعلية وخرائط درجات الحرارة ثلاثية الأبعاد بدون أي مخططات ثابتة.
+                شغّل المحاكاة على عنقود الحوسبة لعرض القيم الفعلية وخرائط درجات الحرارة ثلاثية الأبعاد.
               </div>
             )}
 
@@ -858,7 +858,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, 
                 {hasCompletedRun
                   ? '✓ جميع المنظومات الفرعية محدثة ومحلولة (All Systems Solved & Verified)'
                   : isActivelyRunning
-                  ? '⟳ جاري تنفيذ الحل العددي عبر حاوية Docker (:8000)...'
+                  ? '⟳ جاري تنفيذ الحل العددي عبر عنقود الحوسبة...'
                   : '⏳ بانتظار تشغيل المحاكاة العددية لحل المعادلات الحاكمة (Awaiting Solver Run)'}
               </span>
             </div>
@@ -1037,7 +1037,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, 
                   سجل موجه الأوامر ومخرجات المحلل العددي (OpenFOAM / CalculiX Solver Run Log)
                 </span>
                 <span className="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 font-mono">
-                  {project.normalizedSolverResult?.solver || project.softwareType || 'Docker Worker (:8000)'}
+                  {project.normalizedSolverResult?.solver || project.softwareType || 'Compute Cluster Worker'}
                 </span>
               </div>
 
@@ -1171,16 +1171,16 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, 
                   className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-50"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>{isSolving ? 'جاري التنفيذ على Docker...' : 'تشغيل وإعادة حساب المقاييس (:8000)'}</span>
+                  <span>{isSolving ? 'جاري التنفيذ على عنقود الحوسبة...' : 'تشغيل وإعادة حساب المقاييس'}</span>
                 </button>
               )}
             </div>
 
             {!project.normalizedSolverResult ? (
               <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-8 text-center space-y-2 text-xs">
-                <p className="text-slate-200 font-bold">لا توجد نتائج محاكاة حقيقية محسوبة بعد.</p>
+                <p className="text-slate-200 font-bold">لا توجد نتائج محاكاة محسوبة بعد.</p>
                 <p className="text-slate-400">
-                  تم إيقاف الحسابات التحليلية الجانبية في الواجهة التزاماً بسياسة Zero-Mock؛ اضغط زر التشغيل لإرسال النموذج إلى حاويات OpenFOAM أو CalculiX أو ElmerFEM.
+                  اضغط زر التشغيل لإرسال النموذج إلى محركات OpenFOAM أو CalculiX أو ElmerFEM على عنقود الحوسبة واستخراج المقاييس الفيزيائية المعتمدة.
                 </p>
               </div>
             ) : (
@@ -1395,7 +1395,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ project, onRunSolver, 
             <div className="bg-slate-950/70 rounded-xl border border-slate-800 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
               <div className="space-y-1">
                 <p className="text-slate-200 font-semibold">
-                  لم يتم استلام قياسات تدفق المدخل والمخرج الحقيقية بعد (Zero-Mock Policy).
+                  لم يتم استلام قياسات تدفق المدخل والمخرج من المحلل الفيزيائي بعد.
                 </p>
                 <p className="text-slate-400 leading-relaxed">
                   يتم حساب موازنة الكتلة حصراً من ملفات{' '}

@@ -420,7 +420,9 @@ export default function App() {
         : prev,
     );
     notify(
-      `تم تطبيق خواص (${row.fluidLabel}) وسرعة (${row.velocity} m/s) ونموذج (${row.regime}) على المشروع!`,
+      locale === 'ar'
+        ? `تم تطبيق خواص (${row.fluidLabel}) وسرعة (${row.velocity} m/s) ونموذج (${row.regime}) على المشروع.`
+        : `Applied ${row.fluidLabel} properties (v=${row.velocity} m/s, ${row.regime}) to project.`,
       4000,
     );
   };
@@ -466,7 +468,12 @@ export default function App() {
       ...(cpVal !== null ? { specificHeat: String(cpVal) } : {}),
     }));
 
-    notify(`تم تطبيق مادة (${mat.name}) ومزامنة خصائصها الفيزيائية مع المحلل بنجاح!`, 3500);
+    notify(
+      locale === 'ar'
+        ? `تم تطبيق مادة (${mat.name}) ومزامنة خصائصها الفيزيائية مع المحلل بنجاح.`
+        : `Applied material "${mat.name}" and synced physical properties with solver.`,
+      3500,
+    );
   };
 
   // Boundary condition management tied to viewport markers
@@ -817,7 +824,7 @@ export default function App() {
           disabled: !hasProject,
           disabledBadge: !hasProject ? t.badgeRequiresProject : undefined,
           title: hasProject
-            ? 'Open ASME/ANSYS standard & workspace custom materials database'
+            ? 'Open ASME standard & workspace custom materials database'
             : 'Open a project to inspect or assign materials',
         },
         {
@@ -1020,6 +1027,7 @@ export default function App() {
           {!currentProject ? (
             <div dir={locale === 'ar' ? 'rtl' : 'ltr'} className="min-h-0 flex-1 overflow-y-auto bg-slate-950 px-6 py-6">
               <CleanWorkspaceHome
+                locale={locale}
                 onStartProject={workspace.handleStartProject}
                 onOpenNewProjectWizard={() => setIsNewProjectModalOpen(true)}
                 onOpenProjectsLibrary={() => setIsProjectsLibraryOpen(true)}
@@ -1032,7 +1040,12 @@ export default function App() {
                 savedProjectsCount={workspace.allAvailableProjects.length}
                 onResetWorkspace={() => {
                   setCurrentProject(null);
-                  notify('تمت تهيئة وفورمات مساحة العمل بنجاح (Pristine Clean Workspace).', 3000);
+                  notify(
+                    locale === 'ar'
+                      ? 'تمت تهيئة مساحة العمل بنجاح.'
+                      : 'Workspace reset successfully.',
+                    3000,
+                  );
                 }}
               />
             </div>
@@ -1416,7 +1429,9 @@ export default function App() {
                 setActiveStep('physics');
                 setActiveTab('validation');
                 notify(
-                  `تم تحميل قالب التحقق القياسي (${tpl.code}) وتعبئة المدخلات الفيزيائية — اضغط Run Simulation لتشغيل المحرك الحقيقي وحساب نسبة الخطأ`,
+                  locale === 'ar'
+                    ? `تم تحميل قالب التحقق القياسي (${tpl.code}) وتعبئة المدخلات الفيزيائية — اضغط تشغيل المحاكاة لحساب نسبة الخطأ.`
+                    : `Loaded benchmark template (${tpl.code}) with physical inputs — click Run Simulation to verify.`,
                   5000,
                 );
               }}
@@ -1505,7 +1520,12 @@ export default function App() {
               viewportBoundaryMarkers={viewportBoundaryMarkers}
               onSweepComplete={(cases) => {
                 setCurrentProject((prev) => (prev ? { ...prev, casesMatrix: cases } : prev));
-                notify(`تم ترحيل ${cases.length} نقاط تصميم مكتملة إلى مصفوفة الحالات والتقرير`, 3500);
+                notify(
+                  locale === 'ar'
+                    ? `تم ترحيل ${cases.length} نقاط تصميم مكتملة إلى مصفوفة الحالات والتقرير.`
+                    : `Transferred ${cases.length} completed design points to the cases matrix and report.`,
+                  3500,
+                );
               }}
             />
           </Suspense>

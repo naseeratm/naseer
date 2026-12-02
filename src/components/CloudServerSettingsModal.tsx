@@ -401,7 +401,7 @@ curl http://127.0.0.1:8000/api/cluster/status`;
             ) : (
               <div className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 text-xs text-slate-400 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
                 <div>
-                  لا توجد حاويات <code className="text-sky-300 font-mono">worker</code> متصلة حالياً على المنفذ <code className="text-sky-300 font-mono">:8000</code>. استخدم ملفات التوسع أدناه لتشغيل عدة عمال بالتوازي على جهازك أو خادمك السحابي.
+                  لا توجد عقد <code className="text-sky-300 font-mono">worker</code> متصلة حالياً في عنقود الحوسبة. استخدم ملفات التوسع أدناه لتشغيل عدة عمال بالتوازي على جهازك أو خادمك السحابي.
                 </div>
               </div>
             )}
@@ -442,14 +442,14 @@ curl http://127.0.0.1:8000/api/cluster/status`;
                   onClick={() => setFormData((prev) => ({ ...prev, backendUrl: 'http://127.0.0.1:8000' }))}
                   className="px-2 py-0.5 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
                 >
-                  Docker محلي (Localhost:8000)
+                  عنقود محلي (Local Cluster)
                 </button>
                 <button
                   type="button"
                   onClick={() => setFormData((prev) => ({ ...prev, backendUrl: 'http://192.168.1.100:8000' }))}
                   className="px-2 py-0.5 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
                 >
-                  خادم سحابي خارجي (Cloud VM IP)
+                  خادم سحابي خارجي (Cloud VM)
                 </button>
               </div>
             </div>
@@ -558,7 +558,7 @@ curl http://127.0.0.1:8000/api/cluster/status`;
               </div>
             </div>
             <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] leading-relaxed text-amber-200/90">
-              <strong className="text-amber-300">ملاحظة Zero-Mock:</strong> الشريط العلوي (Workers · Cores) يعرض فقط حاويات Docker الفعلية الشغّالة الآن عبر Celery. تغيير عدد العمال هنا يُحدّث أمر التوسيع أدناه ولا يغيّر الرقم وهمياً حتى تنفّذ الأمر في Terminal / PowerShell.
+              <strong className="text-amber-300">Live Telemetry:</strong> الشريط العلوي (Workers · Cores) يعرض فقط عقد الحوسبة الفعلية المتصلة حالياً عبر Celery. تغيير عدد العمال هنا يُحدّث أمر التوسيع أدناه حتى تنفّذ الأمر على الخادم.
             </div>
           </div>
 

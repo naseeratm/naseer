@@ -521,7 +521,7 @@ export const PhysicsAiTab: React.FC<PhysicsAiTabProps> = ({
                 Hybrid Physics-AI Surrogate Studio (Exact Gaussian Process / Kriging + UQ)
               </h1>
               <span className="rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
-                100% ZERO-MOCK PROVENANCE
+                VERIFIED SOLVER PROVENANCE
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-400">
@@ -574,8 +574,8 @@ export const PhysicsAiTab: React.FC<PhysicsAiTabProps> = ({
                 Insufficient Real Completed Runs ({candidates.completed_job_count} / {candidates.minimum_required_samples})
               </div>
               <p className="text-[11px] leading-relaxed text-amber-200/85">
-                Zero-Mock Policy: NASEER never fabricates synthetic training data. Complete at least{' '}
-                <strong>{candidates.minimum_required_samples}</strong> real Docker simulations (or execute a Parametric Sweep) in this workspace to unlock exact Gaussian Process surrogate training.
+                Trained strictly on verified workspace simulation runs. Complete at least{' '}
+                <strong>{candidates.minimum_required_samples}</strong> completed simulations (or execute a Parametric Sweep) in this workspace to unlock exact Gaussian Process surrogate training.
               </p>
               {onOpenParametricSweep && !readOnly && (
                 <button

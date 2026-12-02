@@ -424,7 +424,7 @@ export const OptimizationTab: React.FC<OptimizationTabProps> = ({
             </h2>
             <p className="text-xs text-slate-400">
               Exact Constrained Expected Improvement (cEI), ParEGO 2D Pareto Frontier &amp; OpenFOAM v2406{' '}
-              <span className="font-mono text-sky-300">adjointOptimisationFoam</span> · Zero-Mock Verified
+              <span className="font-mono text-sky-300">adjointOptimisationFoam</span> · Verified Solver Engine
             </p>
           </div>
         </div>

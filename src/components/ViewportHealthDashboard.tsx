@@ -206,7 +206,7 @@ export const ViewportHealthDashboard: React.FC<ViewportHealthDashboardProps> = (
         type="button"
         onClick={() => setExpanded((v) => !v)}
         className="flex w-full items-center justify-between gap-2.5 px-2.5 py-1.5 text-left hover:bg-slate-900/70 rounded-xl transition-colors"
-        title="Simulation Health & Performance Dashboard (Real OS / Docker Telemetry)"
+        title="Simulation Health & Performance Dashboard (Live Telemetry)"
       >
         <div className="flex items-center gap-2 min-w-0">
           <span

@@ -1076,7 +1076,7 @@ export async function exportWebGLSnapshotPng(opts: Export3DSnapshotOptions): Pro
   ctx.fillStyle = '#64748b';
   ctx.font = '20px Consolas, ui-monospace, monospace';
   ctx.textAlign = 'left';
-  ctx.fillText('NASEER Universal CAE Studio · WebGL 3D Post-Processing Snapshot (Zero-Mock VTK)', padX, H - 18);
+  ctx.fillText('NASEER CAE · 3D Post-Processing Snapshot', padX, H - 18);
 
   const blob = await new Promise<Blob | null>((resolve) => offscreen.toBlob(resolve, 'image/png', 1.0));
   if (!blob) throw new Error('Unable to encode 3D PNG snapshot.');

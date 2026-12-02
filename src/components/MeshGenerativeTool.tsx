@@ -346,7 +346,7 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
       throw new Error('انتهت مهلة انتظار تشبيك Gmsh في Celery.');
     } catch (err: unknown) {
       setGmshStatus('failed');
-      setGmshError(err instanceof Error ? err.message : 'تعذر تشغيل محرك Gmsh على المنفذ :8000.');
+      setGmshError(err instanceof Error ? err.message : 'تعذر تشغيل محرك Gmsh على عنقود الحوسبة.');
     }
   };
 
@@ -424,10 +424,10 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <h1 className="font-bold text-sm sm:text-base text-white">
-                مولد الشبيكات الحقيقي ثلاثي الأبعاد (Gmsh 3D Mesher · Docker :8000)
+                مولد الشبيكات ثلاثي الأبعاد (Gmsh 3D Mesher · Compute Cluster)
               </h1>
               <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                Zero-Mock Engine
+                Verified Physics Engine
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
@@ -675,8 +675,8 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
             <Play className="w-4 h-4 fill-current" />
             <span>
               {gmshStatus === 'queued' || gmshStatus === 'running'
-                ? 'جاري التشبيك عبر Gmsh (:8000)...'
-                : 'Generate Real Gmsh 3D Mesh'}
+                ? 'جاري التشبيك عبر Gmsh (Compute Cluster)...'
+                : 'Generate Gmsh 3D Mesh'}
             </span>
           </button>
 

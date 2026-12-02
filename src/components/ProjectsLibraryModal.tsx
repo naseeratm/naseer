@@ -543,7 +543,7 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
             <div className="flex items-center gap-2.5">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
               <div>
-                <strong className="block text-amber-200">تعذر الاتصال بقاعدة بيانات الخادم (Docker FastAPI :8000)</strong>
+                <strong className="block text-amber-200">تعذر الاتصال بقاعدة بيانات عنقود الحوسبة (Compute Cluster)</strong>
                 <span className="text-amber-200/80">{serverOfflineError}</span>
               </div>
             </div>
@@ -1320,7 +1320,7 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
             <span className={`w-2 h-2 rounded-full ${serverOfflineError ? 'bg-amber-400' : 'bg-emerald-400'}`} />
             <span>
               {serverOfflineError
-                ? 'الخادم غير متاح حالياً — الحفظ معطّل مؤقتاً التزاماً بسياسة Zero-Mock.'
+                ? 'عنقود الحوسبة غير متاح حالياً — الحفظ معطّل مؤقتاً لحين عودة الاتصال.'
                 : 'الحفظ السحابي معزول حسب مساحة العمل (workspace_id) مع توقيع SHA-256 لكل مراجعة.'}
             </span>
           </div>

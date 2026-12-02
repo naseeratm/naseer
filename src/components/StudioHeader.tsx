@@ -168,11 +168,11 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           <Box className="h-3.5 w-3.5 text-white" />
         </span>
         <span className="text-[13px] font-semibold tracking-wide text-slate-100 whitespace-nowrap">
-          NASEER <span className="font-normal text-slate-400">Universal CAE Studio</span>
+          NASEER <span className="font-normal text-slate-400">CAE</span>
         </span>
       </button>
 
-      {/* Split 4-Menu Top Bar (Project | Tools | Export | Infrastructure) */}
+      {/* Split 4-Menu Top Bar (Project | Tools | Export | Cluster) */}
       <nav
         ref={menuBarRef}
         aria-label="Workbench menu bar"
@@ -237,11 +237,11 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
         })}
       </nav>
 
-      <div className="mx-0.5 hidden h-5 w-px bg-slate-800 md:block" />
+      <div className="mx-0.5 hidden h-5 w-px bg-slate-800 xl:block" />
 
       {/* Active Project Title + Quick Save Revision Icon Button */}
-      <div className="hidden min-w-0 flex-1 items-center gap-1.5 text-[12px] md:flex">
-        <span className="truncate text-slate-300" title={projectTitle || undefined}>
+      <div className="hidden xl:flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[12px]">
+        <span className="min-w-0 truncate text-slate-300" title={projectTitle || undefined}>
           {projectTitle || tr.noActiveProject}
         </span>
         <button
@@ -272,7 +272,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             type="button"
             onClick={onOpenEnterprise}
             title={`Compute Core-Hours (${computeMetering.plan_tier.toUpperCase()} Plan): ${computeMetering.core_hours_used_month.toFixed(2)} / ${computeMetering.monthly_core_hours_limit} Core-Hrs`}
-            className={`hidden h-7 items-center gap-1.5 rounded border px-2 text-[11px] font-mono tabular-nums transition-colors lg:flex ${
+            className={`hidden h-7 items-center gap-1.5 rounded border px-2 text-[11px] font-mono tabular-nums transition-colors 2xl:flex ${
               computeMetering.quota_exceeded
                 ? 'border-red-500/50 bg-red-950/40 text-red-200'
                 : 'border-indigo-500/35 bg-indigo-950/30 text-indigo-200 hover:border-indigo-400/60'
@@ -297,12 +297,15 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             }`}
           >
             <Server className={`h-3.5 w-3.5 ${clusterOnline ? 'text-emerald-400' : 'text-sky-400'}`} />
-            <span>
+            <span className="2xl:hidden">
+              {clusterInfo ? clusterInfo.workers_online : 0}w · {clusterInfo ? clusterInfo.total_cluster_cores : 4}c
+            </span>
+            <span className="hidden 2xl:inline">
               Workers: {clusterInfo ? clusterInfo.workers_online : 0}
             </span>
-            <span aria-hidden="true" className="text-slate-600">·</span>
-            <Cpu className="h-3 w-3 text-sky-400" />
-            <span>
+            <span aria-hidden="true" className="hidden text-slate-600 2xl:inline">·</span>
+            <Cpu className="hidden h-3 w-3 text-sky-400 2xl:inline" />
+            <span className="hidden 2xl:inline">
               {clusterInfo ? clusterInfo.total_cluster_cores : 4} Cores
             </span>
             {clusterInfo && (clusterInfo.active_tasks_count > 0 || clusterInfo.queued_tasks_count > 0) && (
@@ -394,16 +397,18 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             {isRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
             {tr.runSimulation}
           </button>
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={!isRunning || isReadOnlyViewer}
-            title="Cancel the running simulation"
-            className="flex h-7 items-center gap-1.5 rounded border border-red-500/40 bg-red-500/10 px-3 text-[12px] font-semibold text-red-300 transition hover:bg-red-500/20 active:translate-y-px disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-900 disabled:text-slate-600 whitespace-nowrap shrink-0"
-          >
-            <Square className="h-3.5 w-3.5 fill-current" />
-            {tr.cancelSimulation}
-          </button>
+          {isRunning && (
+            <button
+              type="button"
+              onClick={onCancel}
+              disabled={isReadOnlyViewer}
+              title="Cancel the running simulation"
+              className="flex h-7 items-center gap-1.5 rounded border border-red-500/40 bg-red-500/10 px-3 text-[12px] font-semibold text-red-300 transition hover:bg-red-500/20 active:translate-y-px disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-900 disabled:text-slate-600 whitespace-nowrap shrink-0"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+              {tr.cancelSimulation}
+            </button>
+          )}
         </div>
       </div>
 
