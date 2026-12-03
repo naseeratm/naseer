@@ -50,7 +50,7 @@ let activeLicenseConfig = {
 };
 
 // Integrated CAE & Physics Backend Ready natively on Node.js
-console.log(`[NASEER Universal CAE Studio] Solver bridge starting on port ${PORT} -> Docker FastAPI ${DEFAULT_PYTHON_URL}`);
+console.log(`[NASEER CAE] Solver bridge starting on port ${PORT} -> Docker FastAPI ${DEFAULT_PYTHON_URL}`);
 
 
 // Commercial HTTP security headers applied across API and production responses
@@ -394,7 +394,7 @@ app.get('/api/python/health', async (_req: Request, res: Response) => {
       status: 'unreachable',
       backendUrl: activeCloudUrl,
       message: `تعذر الاتصال بمحرك بايثون على ${activeCloudUrl}`,
-      engine: 'NASEER Universal CAE Studio solver bridge',
+      engine: 'NASEER CAE solver bridge',
       error: err?.message || String(err),
     });
   }
@@ -1077,7 +1077,7 @@ app.post(['/api/supervisor-query', '/api/consultant-query'], async (req: Request
           parts: [
             {
               text: `You are a Senior Principal Engineering Simulation Consultant with mastery of OpenFOAM (CFD/CHT/VOF), CalculiX (FEA/Thermal-Structural), ElmerFEM (Electromagnetics/Acoustics), Gmsh, and ASME V&V 20 simulation standards.
-Context of the current NASEER Universal CAE Studio model:
+Context of the current NASEER CAE model:
 ${JSON.stringify(currentModelContext || {}).slice(0, 10000)}
 
 Engineer / Analyst Query:
@@ -1189,7 +1189,7 @@ ensureLocalPythonBackend().catch((error) => {
 });
 
 const server = app.listen(PORT, HOST, () => {
-  console.log(`[NASEER Universal CAE Studio] Listening on http://${HOST}:${PORT}`);
+  console.log(`[NASEER CAE] Listening on http://${HOST}:${PORT}`);
 });
 
 server.on('error', (err: any) => {

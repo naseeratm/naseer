@@ -459,7 +459,35 @@ describe('Final Commercial Branding, Layout & UI Polish Invariants', () => {
       'postProcessingMaps.ts snapshot watermark must not contain Zero-Mock',
     );
   });
+
+  it('unifies index.html title/OG metadata and server.ts bridge labels to NASEER CAE', () => {
+    const htmlSource = readRepoFile('index.html');
+    assert.match(htmlSource, /<title>NASEER CAE<\/title>/, 'index.html must set <title>NASEER CAE</title>');
+    assert.match(
+      htmlSource,
+      /<meta property="og:title" content="NASEER CAE" \/>/,
+      'index.html must set og:title to NASEER CAE',
+    );
+    assert.doesNotMatch(
+      htmlSource,
+      /NASEER Universal CAE Studio/,
+      'index.html must not contain legacy NASEER Universal CAE Studio branding',
+    );
+    assert.doesNotMatch(
+      htmlSource,
+      /â€/,
+      'index.html must not contain broken UTF-8 mojibake sequences',
+    );
+
+    const serverSource = readRepoFile('server.ts');
+    assert.doesNotMatch(
+      serverSource,
+      /NASEER Universal CAE Studio/,
+      'server.ts must not contain legacy NASEER Universal CAE Studio branding',
+    );
+  });
 });
+
 
 
 
