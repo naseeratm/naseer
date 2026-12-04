@@ -330,7 +330,7 @@ class TestDirective02CleanupAndReports(unittest.TestCase):
         self.assertNotIn("OpenFOAM v2406", src)
         self.assertNotIn("CalculiX v2.21", src)
         self.assertIn("buildPlatformAuditReport", src)
-        self.assertIn("Version probed live when Docker worker is online", src)
+        self.assertIn("Version probed live when compute worker is online", src)
 
 
 if __name__ == "__main__":

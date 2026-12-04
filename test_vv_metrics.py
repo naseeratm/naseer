@@ -1,4 +1,5 @@
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -357,7 +358,8 @@ class RefinementTests(unittest.TestCase):
 class MeshStudyTests(unittest.TestCase):
     def test_real_thermal_solver_study(self):
         study = run_mesh_study(_thermal_payload(0.1), "Thermal_Transient", None, universal_dispatcher.execute_simulation)
-        self.assertEqual([level["cells"] for level in study["levels"]], [25, 100, 400])
+        expected_cells = [50, 200, 1600] if shutil.which("ccx") else [25, 100, 400]
+        self.assertEqual([level["cells"] for level in study["levels"]], expected_cells)
         self.assertEqual([level["level"] for level in study["levels"]], ["coarse", "medium", "fine"])
         self.assertEqual(study["key_result"]["id"], "center_temperature")
         self.assertEqual(study["key_result"]["unit"], "°C")

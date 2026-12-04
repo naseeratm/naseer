@@ -4994,10 +4994,11 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
     is_dynamic = physics_type == "Structural_Dynamic"
 
     geometry = data.get("geometry", data)
+    domain = data.get("domain") if isinstance(data.get("domain"), Mapping) else {}
     dimensions = geometry.get("dimensions", geometry) if isinstance(geometry, Mapping) else {}
 
     def positive(aliases: Sequence[str], default: float) -> float:
-        sources = (dimensions, geometry, data)
+        sources = (dimensions, domain, geometry, data)
         for key in aliases:
             for src in sources:
                 if isinstance(src, Mapping) and key in src and src[key] is not None:
