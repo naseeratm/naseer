@@ -1479,9 +1479,7 @@ def _extract_clean_version_line(binary: str, resolved: str, combined: str) -> Op
 def _probe_binary_version(binary: str, args: Sequence[str] = ("--version",)) -> Dict[str, Any]:
     is_openfoam = binary in _OPENFOAM_BINARIES or binary.endswith("Foam")
     env = _openfoam_env() if is_openfoam else None
-    resolved = shutil.which(binary)
-    if not resolved and is_openfoam and env is not None:
-        resolved = shutil.which(binary, path=env.get("PATH"))
+    resolved = _which_openfoam(binary, env=env) if is_openfoam else shutil.which(binary)
     if not resolved:
         return {"available": False, "path": None, "version": None}
     version_text = None
@@ -1764,7 +1762,7 @@ def _extract_bad_cell_points_from_vtk(vtk_paths: Sequence[Path], max_points: int
 
 def _run_openfoam_check_mesh(case_dir: Path, env: Dict[str, str]) -> Optional[Dict[str, Any]]:
     """Run OpenFOAM ``checkMesh`` after mesh generation, persist ``checkMesh.log``, and return parsed quality."""
-    check_mesh_bin = shutil.which("checkMesh", path=env.get("PATH")) or shutil.which("checkMesh")
+    check_mesh_bin = _which_openfoam("checkMesh", env=env)
     if not check_mesh_bin:
         return None
 
@@ -2047,6 +2045,12 @@ def _openfoam_env() -> Dict[str, str]:
     if merged_ld:
         env["LD_LIBRARY_PATH"] = ":".join(merged_ld)
     return env
+
+
+def _which_openfoam(binary: str, env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    of_env = env if env is not None else _openfoam_env()
+    of_path = of_env.get("PATH") if isinstance(of_env, Mapping) else None
+    return shutil.which(binary, path=of_path) or shutil.which(binary)
 
 
 def _requested_parallel_cores(data: Mapping[str, Any]) -> int:
@@ -3133,11 +3137,10 @@ def _run_openfoam_archive(archive_b64: str, data: Mapping[str, Any]) -> PhysicsR
     ctrl = (case_dir / "system" / "controlDict").read_text(encoding="utf-8", errors="replace")
     m = re.search(r"application\s+([A-Za-z0-9_]+)\s*;", ctrl)
     solver_name = m.group(1) if m else "simpleFoam"
-    executable = shutil.which(solver_name)
+    env = _openfoam_env()
+    executable = _which_openfoam(solver_name, env=env)
     if not executable:
         raise RuntimeError(f"Requested OpenFOAM archive solver '{solver_name}' is not available on worker PATH.")
-
-    env = _openfoam_env()
 
     def run(cmd: List[str]) -> None:
         proc = subprocess.run(cmd, cwd=case_dir, env=env, text=True, capture_output=True, timeout=180, check=False)
@@ -3148,7 +3151,7 @@ def _run_openfoam_archive(archive_b64: str, data: Mapping[str, Any]) -> PhysicsR
             raise RuntimeError(f"{cmd[0]} failed: {(proc.stderr or proc.stdout or '')[-3000:]}")
 
     if not (case_dir / "constant" / "polyMesh" / "points").exists() and (case_dir / "system" / "blockMeshDict").exists():
-        bm = shutil.which("blockMesh")
+        bm = _which_openfoam("blockMesh", env=env)
         if bm:
             run([bm])
     run([executable])
@@ -3157,7 +3160,7 @@ def _run_openfoam_archive(archive_b64: str, data: Mapping[str, Any]) -> PhysicsR
     if not verification["valid"]:
         raise OpenFOAMVerificationError(verification["error"])
 
-    foam_to_vtk = shutil.which("foamToVTK")
+    foam_to_vtk = _which_openfoam("foamToVTK", env=env)
     vtk_payload: Any = []
     if foam_to_vtk:
         try:
@@ -3312,9 +3315,10 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
     else:
         candidates = ("simpleFoam", "pimpleFoam") if (turb_class["simulation_type"] != "laminar" or mrf_requested) else ("icoFoam", "simpleFoam", "pimpleFoam")
 
-    resolved = {name: shutil.which(name) for name in candidates}
+    env = _openfoam_env()
+    resolved = {name: _which_openfoam(name, env=env) for name in candidates}
     executable = next((path for path in resolved.values() if path), None)
-    block_mesh = shutil.which("blockMesh")
+    block_mesh = _which_openfoam("blockMesh", env=env)
     if not executable or not block_mesh:
         raise RuntimeError(
             "OpenFOAM environment validation failed: blockMesh and one of "
@@ -3408,9 +3412,9 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
     # Check if user enabled External Aerodynamics (snappyHexMesh) OR uploaded internal CAD for Gmsh
     raw_cad, cad_filename = _extract_upload_path_content(data)
     external_aero = bool(data.get("external_aero"))
-    gmsh_to_foam = shutil.which("gmshToFoam")
-    snappy_bin = shutil.which("snappyHexMesh")
-    sfe_bin = shutil.which("surfaceFeatureExtract")
+    gmsh_to_foam = _which_openfoam("gmshToFoam", env=env)
+    snappy_bin = _which_openfoam("snappyHexMesh", env=env)
+    sfe_bin = _which_openfoam("surfaceFeatureExtract", env=env)
     used_gmsh_cad = False
     used_snappy_aero = False
     aero_spec: Optional[Dict[str, Any]] = None
@@ -3474,7 +3478,7 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
             "growth_rate": data.get("growth_rate", 1.2),
         })
         shutil.copy2(cad_mesh_res["msh_path"], case_dir / "cad.msh")
-        proc_g2f = subprocess.run([gmsh_to_foam, "cad.msh"], cwd=case_dir, env=_openfoam_env(), text=True, capture_output=True, timeout=90, check=False)
+        proc_g2f = subprocess.run([gmsh_to_foam, "cad.msh"], cwd=case_dir, env=env, text=True, capture_output=True, timeout=90, check=False)
         with (case_dir / "solver.log").open("a", encoding="utf-8") as stream:
             stream.write(proc_g2f.stdout or "")
             stream.write(proc_g2f.stderr or "")
@@ -3980,11 +3984,10 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
             encoding="utf-8",
         )
 
-    env = _openfoam_env()
     requested_cores = _requested_parallel_cores(data)
-    decompose_bin = shutil.which("decomposePar", path=env.get("PATH")) or shutil.which("decomposePar")
-    mpirun_bin = shutil.which("mpirun", path=env.get("PATH")) or shutil.which("mpirun")
-    reconstruct_bin = shutil.which("reconstructPar", path=env.get("PATH")) or shutil.which("reconstructPar")
+    decompose_bin = _which_openfoam("decomposePar", env=env)
+    mpirun_bin = _which_openfoam("mpirun", env=env)
+    reconstruct_bin = _which_openfoam("reconstructPar", env=env)
     use_mpi = requested_cores > 1 and bool(decompose_bin and mpirun_bin and reconstruct_bin)
     actual_cores = requested_cores if use_mpi else 1
 
@@ -4052,15 +4055,16 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
                         stream.write(f"[checkMesh {mesh_quality['verdict']}] {warn_line}\n")
 
         if (case_dir / "system" / "topoSetDict").exists():
-            topo_set_bin = shutil.which("topoSet", path=env.get("PATH")) or shutil.which("topoSet")
+            topo_set_bin = _which_openfoam("topoSet", env=env)
             if mrf_info and not topo_set_bin:
                 raise RuntimeError(
                     "OpenFOAM environment validation failed: topoSet binary is required to build MRF rotorZone cellZones."
                 )
             if topo_set_bin:
                 run([topo_set_bin])
-        if is_vof and shutil.which("setFields"):
-            run([shutil.which("setFields") or "setFields"])
+        set_fields_bin = _which_openfoam("setFields", env=env) if is_vof else None
+        if is_vof and set_fields_bin:
+            run([set_fields_bin])
         if use_mpi and decompose_bin and mpirun_bin and reconstruct_bin:
             _write_openfoam_decompose_dict(case_dir, requested_cores)
             run([decompose_bin, "-force"])
@@ -4113,7 +4117,7 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
         return scalars_3d, vectors_3d, t_vals_out
 
     vtk_payload: Any = []
-    foam_to_vtk = shutil.which("foamToVTK", path=env.get("PATH")) or shutil.which("foamToVTK")
+    foam_to_vtk = _which_openfoam("foamToVTK", env=env)
     if (used_gmsh_cad or used_snappy_aero) and foam_to_vtk:
         try:
             vtk_cmd = [foam_to_vtk] if is_transient_run else [foam_to_vtk, "-latestTime"]
@@ -6682,7 +6686,7 @@ def resume_openfoam_case(parent_case_dir: str, resume_params: Mapping[str, Any])
     (new_case_dir / "system" / "controlDict").write_text(updated_ctrl, encoding="utf-8")
 
     env = _openfoam_env()
-    executable = shutil.which(solver_name, path=env.get("PATH")) or shutil.which(solver_name)
+    executable = _which_openfoam(solver_name, env=env)
     if not executable:
         raise RuntimeError(
             f"OpenFOAM solver binary '{solver_name}' is not installed on PATH inside this worker container."
@@ -6708,7 +6712,7 @@ def resume_openfoam_case(parent_case_dir: str, resume_params: Mapping[str, Any])
     if not is_multiregion:
         verify_openfoam_convergence(new_case_dir, solver_name)
 
-    foam_to_vtk = shutil.which("foamToVTK", path=env.get("PATH")) or shutil.which("foamToVTK")
+    foam_to_vtk = _which_openfoam("foamToVTK", env=env)
     if foam_to_vtk:
         vtk_cmd = [foam_to_vtk, "-allRegions", "-latestTime"] if is_multiregion else [foam_to_vtk, "-latestTime"]
         subprocess.run(vtk_cmd, cwd=new_case_dir, env=env, text=True, capture_output=True, timeout=120, check=False)

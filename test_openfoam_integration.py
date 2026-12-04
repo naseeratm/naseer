@@ -7,6 +7,7 @@ import subprocess
 from unittest.mock import patch
 
 from universal_dispatcher import (
+    _which_openfoam,
     classify_physics,
     parse_openfoam_fields,
     parse_openfoam_residuals,
@@ -201,8 +202,8 @@ class TestOpenFOAMIntegration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             case_root = Path(temporary) / "jobs"
             case_root.mkdir()
-            block_mesh = shutil.which("blockMesh")
-            solver = shutil.which("rhoSimpleFoam")
+            block_mesh = _which_openfoam("blockMesh")
+            solver = _which_openfoam("rhoSimpleFoam")
             if not block_mesh or not solver:
                 self.skipTest("OpenFOAM compressible commands are unavailable")
 
@@ -266,6 +267,20 @@ class TestOpenFOAMIntegration(unittest.TestCase):
             self.assertIn("polyLine 3 2", block_mesh)
             self.assertIn("nusselt_number", outcome)
             self.assertGreater(outcome["nusselt_number"], 0.0)
+
+    def test_which_openfoam_resolves_from_wm_project_dir_without_bashrc(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wm_dir = Path(tmpdir) / "openfoam2406"
+            app_bin = wm_dir / "platforms" / "linux64GccDPInt32Opt" / "bin"
+            app_bin.mkdir(parents=True, exist_ok=True)
+            fake_solver = app_bin / "simpleFoam"
+            fake_solver.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_solver.chmod(0o755)
+
+            with patch.dict(os.environ, {"WM_PROJECT_DIR": str(wm_dir), "PATH": "/usr/bin:/bin"}, clear=True):
+                resolved = _which_openfoam("simpleFoam")
+                self.assertEqual(resolved, str(fake_solver))
+                self.assertIsNone(_which_openfoam("nonexistentOpenFoamBinaryXYZ"))
 
 
 if __name__ == "__main__":
