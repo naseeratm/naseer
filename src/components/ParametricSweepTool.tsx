@@ -8,11 +8,13 @@ import {
   Download,
   AlertTriangle,
   Loader2,
+  Lock,
 } from 'lucide-react';
 import { CaseStudyItem, ThesisProject } from '../types/thesis';
 import { SimulationInputs, SimulationType } from '../types/studio';
 import { BoundaryMarker } from './Interactive3DViewport';
 import { withEnterpriseAuthHeaders } from '../utils/enterpriseAuth';
+import { StudioLocale } from '../utils/i18n';
 
 interface DesignPointItem {
   dpId: string;
@@ -38,37 +40,44 @@ interface ParametricSweepToolProps {
   uploadedCadStl?: { name: string; base64: string } | null;
   viewportBoundaryMarkers?: BoundaryMarker[];
   onSweepComplete?: (cases: CaseStudyItem[]) => void;
+  readOnly?: boolean;
+  locale?: StudioLocale;
 }
 
 const SWEEP_PRESETS: Record<
   BackendSweepParam,
-  { labelAr: string; unit: string; defaultMin: number; defaultMax: number }
+  { labelEn: string; labelAr: string; unit: string; defaultMin: number; defaultMax: number }
 > = {
   velocity: {
+    labelEn: 'Inlet Velocity',
     labelAr: 'سرعة الدخول (Inlet Velocity)',
     unit: 'm/s',
     defaultMin: 2,
     defaultMax: 12,
   },
   heat_flux: {
+    labelEn: 'Wall Heat Flux',
     labelAr: 'الفيض الحراري الجداري (Heat Flux)',
     unit: 'W/m²',
     defaultMin: 2000,
     defaultMax: 15000,
   },
   temperature: {
+    labelEn: 'Boundary Temperature',
     labelAr: 'درجة الحرارة الحدية (Temperature)',
     unit: 'K',
     defaultMin: 320,
     defaultMax: 450,
   },
   pressure_load_mpa: {
+    labelEn: 'Applied Pressure / Stress Load',
     labelAr: 'الإجهاد / الضغط المطبق (Pressure Load)',
     unit: 'MPa',
     defaultMin: 10,
     defaultMax: 100,
   },
   mesh_size: {
+    labelEn: 'Mesh Element Size (Δx)',
     labelAr: 'مقاس عنصر الشبكة (Mesh Size Δx)',
     unit: 'm',
     defaultMin: 0.03,
@@ -90,9 +99,10 @@ function inferSimulationType(project: ThesisProject | null): SimulationType {
 function extractPointOutputs(
   simType: string,
   resultWrapper: any,
+  isAr: boolean,
 ): { out1: number | null; label1: string; out2: number | null; label2: string; solver: string; nodes: number; cells: number } {
   const res = resultWrapper?.data ?? resultWrapper ?? {};
-  const solver = String(res.solver ?? resultWrapper?.solver ?? 'Docker CAE Engine');
+  const solver = String(res.solver ?? resultWrapper?.solver ?? 'CAE Solver Worker');
   const summary = res.field_summary ?? {};
   const metrics = res.metrics ?? {};
   const integrals = res.integrals ?? {};
@@ -117,9 +127,9 @@ function extractPointOutputs(
       num(res.max_deflection_mm);
     return {
       out1: stressMax,
-      label1: 'أقصى إجهاد Von Mises (MPa)',
+      label1: isAr ? 'أقصى إجهاد Von Mises (MPa)' : 'Peak Von Mises Stress (MPa)',
       out2: dispMax,
-      label2: 'أقصى إزاحة / تشوه (mm)',
+      label2: isAr ? 'أقصى إزاحة / تشوه (mm)' : 'Max Displacement (mm)',
       solver,
       nodes,
       cells,
@@ -137,9 +147,16 @@ function extractPointOutputs(
       num(summary.min);
     return {
       out1: maxT,
-      label1: 'أقصى درجة حرارة (K / °C)',
+      label1: isAr ? 'أقصى درجة حرارة (K / °C)' : 'Max Temperature (K / °C)',
       out2: qFlux,
-      label2: nu !== null ? 'رقم نسلت المحسوب (Nu)' : 'التدفق الحراري المحسوب (W)',
+      label2:
+        nu !== null
+          ? isAr
+            ? 'رقم نسلت المحسوب (Nu)'
+            : 'Computed Nusselt Number (Nu)'
+          : isAr
+            ? 'التدفق الحراري المحسوب (W)'
+            : 'Computed Heat Transfer (W)',
       solver,
       nodes,
       cells,
@@ -150,9 +167,9 @@ function extractPointOutputs(
   const pDrop = num(integrals.pressure_drop_pa) ?? num(metrics.pressure_drop) ?? num(res.pressure_drop) ?? num(summary.min);
   return {
     out1: maxVel,
-    label1: 'السرعة القصوى / ذروة الحقل (m/s)',
+    label1: isAr ? 'السرعة القصوى / ذروة الحقل (m/s)' : 'Max Velocity / Field Peak (m/s)',
     out2: pDrop,
-    label2: 'هبوط الضغط / أدنى قيمة (Pa)',
+    label2: isAr ? 'هبوط الضغط / أدنى قيمة (Pa)' : 'Pressure Drop / Field Min (Pa)',
     solver,
     nodes,
     cells,
@@ -167,7 +184,10 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
   uploadedCadStl,
   viewportBoundaryMarkers,
   onSweepComplete,
+  readOnly = false,
+  locale = 'en',
 }) => {
+  const isAr = locale === 'ar';
   const defaultParam: BackendSweepParam =
     currentProject?.field === 'FEA'
       ? 'pressure_load_mpa'
@@ -202,8 +222,10 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
   if (!isOpen) return null;
 
   const preset = SWEEP_PRESETS[sweepParam];
+  const presetLabel = isAr ? preset.labelAr : preset.labelEn;
 
   const handleParamChange = (nextParam: BackendSweepParam) => {
+    if (readOnly) return;
     setSweepParam(nextParam);
     setMinVal(SWEEP_PRESETS[nextParam].defaultMin);
     setMaxVal(SWEEP_PRESETS[nextParam].defaultMax);
@@ -212,12 +234,21 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
   };
 
   const handleRunParametricSweep = async () => {
+    if (readOnly) return;
     if (steps < 2 || steps > 12) {
-      setSweepError('عدد نقاط التصميم يجب أن يكون بين 2 و 12 نقطة.');
+      setSweepError(
+        isAr
+          ? 'عدد نقاط التصميم يجب أن يكون بين 2 و 12 نقطة.'
+          : 'Design point count must be between 2 and 12.',
+      );
       return;
     }
     if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || minVal === maxVal) {
-      setSweepError('يجب تحديد حد أدنى وحد أقصى مختلفين وبقيم عددية صالحة.');
+      setSweepError(
+        isAr
+          ? 'يجب تحديد حد أدنى وحد أقصى مختلفين وبقيم عددية صالحة.'
+          : 'Please specify distinct, valid numeric minimum and maximum values.',
+      );
       return;
     }
 
@@ -234,9 +265,9 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
       paramVal: val,
       paramLabel: `${val} ${preset.unit}`,
       outputVal1: null,
-      outputLabel1: 'المخرج الفيزيائي الأول',
+      outputLabel1: isAr ? 'المخرج الفيزيائي الأول' : 'Primary Physics Output',
       outputVal2: null,
-      outputLabel2: 'المخرج الفيزيائي الثاني',
+      outputLabel2: isAr ? 'المخرج الفيزيائي الثاني' : 'Secondary Physics Output',
       status: 'Queued',
     }));
     setDesignPoints(initialPoints);
@@ -364,7 +395,9 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
         throw new Error(
           payload?.error ||
             payload?.message ||
-            `فشل إرسال دراسة المسح إلى خادم Docker (:8000) — HTTP ${response.status}`,
+            (isAr
+              ? `فشل إرسال دراسة المسح إلى عنقود الحوسبة — HTTP ${response.status}`
+              : `Failed to dispatch parametric sweep to compute cluster — HTTP ${response.status}`),
         );
       }
 
@@ -409,7 +442,7 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
                 );
               } else if (jobStatus === 'COMPLETED') {
                 pending.delete(taskId);
-                const extracted = extractPointOutputs(simulationType, job.result);
+                const extracted = extractPointOutputs(simulationType, job.result, isAr);
                 const runEntry = runs.find((r) => r.task_id === taskId);
                 completedRecords.set(taskId, {
                   paramVal: runEntry?.value ?? 0,
@@ -439,7 +472,10 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
                       ? {
                           ...dp,
                           status: 'Failed',
-                          error: String(job.error || 'فشل التنفيذ داخل حاوية المحاكي'),
+                          error: String(
+                            job.error ||
+                              (isAr ? 'فشل التنفيذ داخل حاوية المحاكي' : 'Solver execution failed on worker node'),
+                          ),
                         }
                       : dp,
                   ),
@@ -452,7 +488,7 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
         );
       }
 
-      if (completedRecords.size > 0 && onSweepComplete) {
+      if (completedRecords.size > 0 && onSweepComplete && !readOnly) {
         const orderedRuns = runs
           .map((r, idx) => ({ taskId: r.task_id, idx, record: completedRecords.get(r.task_id) }))
           .filter((item): item is { taskId: string; idx: number; record: NonNullable<typeof item.record> } => Boolean(item.record));
@@ -465,10 +501,17 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
               : Number((((outVal - baselineVal) / Math.abs(baselineVal)) * 100).toFixed(2));
           return {
             caseId: `DP-${idx + 1}`,
-            name: `${preset.labelAr}: ${record.paramVal} ${preset.unit}`,
+            name: `${preset.labelEn}: ${record.paramVal} ${preset.unit}`,
             nameAr: `${preset.labelAr}: ${record.paramVal} ${preset.unit}`,
             studyVariable: `${sweepParam} = ${record.paramVal} ${preset.unit}`,
-            purpose: idx === 0 ? 'نقطة التصميم المرجعية (Baseline DP)' : 'دراسة حساسية المسح البارامتري',
+            purpose:
+              idx === 0
+                ? isAr
+                  ? 'نقطة التصميم المرجعية (Baseline DP)'
+                  : 'Baseline Design Point'
+                : isAr
+                  ? 'دراسة حساسية المسح البارامتري'
+                  : 'Parametric Sensitivity Point',
             meshElements: record.extracted.cells,
             meshNodes: record.extracted.nodes,
             solverEngine: record.extracted.solver,
@@ -484,10 +527,19 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
       }
 
       if (pending.size > 0) {
-        setSweepError('انتهت مهلة انتظار بعض نقاط التصميم بينما ما زال التنفيذ مستمراً في Celery.');
+        setSweepError(
+          isAr
+            ? 'انتهت مهلة انتظار بعض نقاط التصميم بينما ما زال التنفيذ مستمراً في Celery.'
+            : 'Polling timed out for some design points while execution continues on the cluster.',
+        );
       }
     } catch (err: any) {
-      setSweepError(err?.message || 'تعذر الاتصال ببوابة Docker (:8000) لتنفيذ المسح.');
+      setSweepError(
+        err?.message ||
+          (isAr
+            ? 'تعذر الاتصال بعنقود الحوسبة لتنفيذ المسح.'
+            : 'Unable to reach the compute cluster gateway to execute the sweep.'),
+      );
       setDesignPoints((prev) =>
         prev.map((dp) => (dp.status === 'Queued' || dp.status === 'Running' ? { ...dp, status: 'Failed' } : dp)),
       );
@@ -501,7 +553,7 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
     const headers = [
       'Design Point',
       'Task ID',
-      `${preset.labelAr} (${preset.unit})`,
+      `${presetLabel} (${preset.unit})`,
       designPoints[0].outputLabel1,
       designPoints[0].outputLabel2,
       'Solver',
@@ -533,7 +585,10 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/90">
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-5xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+      <div
+        dir={isAr ? 'rtl' : 'ltr'}
+        className="bg-slate-900 border border-slate-800 rounded-3xl max-w-5xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden"
+      >
         {/* Header */}
         <div className="px-6 py-5 border-b border-slate-800 flex items-center justify-between bg-slate-900/90 gap-4">
           <div className="flex items-center gap-3.5">
@@ -541,16 +596,24 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
               <Sliders className="w-6 h-6" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-lg sm:text-xl font-bold text-slate-100">
-                  أداة المسح البارامتري الحقيقي (Docker Parametric Sweep)
+                  {isAr ? 'أداة المسح البارامتري الحقيقي (Parametric Sweep)' : 'Parametric Design Sweep'}
                 </h2>
                 <span className="px-2 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  Live Celery :8000
+                  Live Celery Cluster
                 </span>
+                {readOnly && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    <Lock className="w-3 h-3" />
+                    {isAr ? 'قراءة فقط' : 'Read-Only'}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                إرسال كل نقطة تصميم (DP) كوظيفة فعلية مستقلة إلى حاويات OpenFOAM / CalculiX / ElmerFEM واستخراج الاستجابة الحقيقية
+                {isAr
+                  ? 'إرسال كل نقطة تصميم (DP) كوظيفة فعلية مستقلة إلى حاويات OpenFOAM / CalculiX / ElmerFEM واستخراج الاستجابة الحقيقية'
+                  : 'Dispatch each Design Point (DP) as an independent solver run across OpenFOAM, CalculiX, and ElmerFEM workers.'}
               </p>
             </div>
           </div>
@@ -558,6 +621,7 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
           <button
             onClick={onClose}
             className="w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors shrink-0"
+            title={isAr ? 'إغلاق' : 'Close'}
           >
             <X className="w-5 h-5" />
           </button>
@@ -565,30 +629,45 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
 
         {/* Setup Toolbar */}
         <div className="p-6 bg-slate-950/60 border-b border-slate-800/80 space-y-4 text-xs">
+          {readOnly && (
+            <div className="p-2.5 rounded-xl bg-amber-950/35 border border-amber-500/35 text-amber-200 flex items-center gap-2 text-xs">
+              <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                {isAr
+                  ? 'وضع القراءة فقط (Viewer): يمكنك مراجعة النتائج وتصدير CSV ولكن تشغيل مسح بارامتري جديد متاح للمهندسين والمسؤولين فقط.'
+                  : 'Read-Only Mode (Viewer): You can inspect design points and export CSV, but launching parametric sweeps requires Engineer or Admin access.'}
+              </span>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div className="sm:col-span-2 space-y-1">
               <label className="text-[11px] text-slate-400 font-semibold block">
-                المتغير الفيزيائي المستقل (Backend Parameter):
+                {isAr ? 'المتغير الفيزيائي المستقل (Sweep Parameter):' : 'Independent Sweep Parameter:'}
               </label>
               <select
                 value={sweepParam}
+                disabled={readOnly || isSweeping}
                 onChange={(e) => handleParamChange(e.target.value as BackendSweepParam)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-slate-200 text-xs focus:outline-none focus:border-indigo-500"
+                className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-slate-200 text-xs focus:outline-none focus:border-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {Object.entries(SWEEP_PRESETS).map(([key, item]) => (
                   <option key={key} value={key}>
-                    {item.labelAr} ({item.unit})
+                    {isAr ? item.labelAr : item.labelEn} ({item.unit})
                   </option>
                 ))}
               </select>
             </div>
 
             <div className="space-y-1">
-              <label className="text-[11px] text-slate-400 font-semibold block">محرك الفيزياء:</label>
+              <label className="text-[11px] text-slate-400 font-semibold block">
+                {isAr ? 'محرك الفيزياء:' : 'Physics Regime:'}
+              </label>
               <select
                 value={simulationType}
+                disabled={readOnly || isSweeping}
                 onChange={(e) => setSimulationType(e.target.value as SimulationType)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 font-mono text-sky-400 text-xs focus:outline-none"
+                className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 font-mono text-sky-400 text-xs focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <option value="CFD_Incompressible">CFD_Incompressible</option>
                 <option value="CFD_Compressible">CFD_Compressible</option>
@@ -606,14 +685,17 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
             </div>
 
             <div className="space-y-1">
-              <label className="text-[11px] text-slate-400 font-semibold block">عدد نقاط التصميم (2-12):</label>
+              <label className="text-[11px] text-slate-400 font-semibold block">
+                {isAr ? 'عدد نقاط التصميم (2-12):' : 'Design Points (2–12):'}
+              </label>
               <input
                 type="number"
                 min={2}
                 max={12}
                 value={steps}
+                disabled={readOnly || isSweeping}
                 onChange={(e) => setSteps(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 font-mono text-white text-xs focus:outline-none"
+                className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 font-mono text-white text-xs focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
               />
             </div>
           </div>
@@ -621,38 +703,59 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <div className="flex items-center gap-3">
               <div className="space-y-1">
-                <span className="text-[11px] text-slate-400 block">الحد الأدنى ({preset.unit}):</span>
+                <span className="text-[11px] text-slate-400 block">
+                  {isAr ? `الحد الأدنى (${preset.unit}):` : `Minimum (${preset.unit}):`}
+                </span>
                 <input
                   type="number"
                   step="any"
                   value={minVal}
+                  disabled={readOnly || isSweeping}
                   onChange={(e) => setMinVal(Number(e.target.value))}
-                  className="w-28 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 font-mono text-xs text-white"
+                  className="w-28 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 font-mono text-xs text-white disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
 
-              <span className="text-slate-500 font-bold self-end pb-2">← إلى →</span>
+              <span className="text-slate-500 font-bold self-end pb-2">
+                {isAr ? '← إلى →' : 'to'}
+              </span>
 
               <div className="space-y-1">
-                <span className="text-[11px] text-slate-400 block">الحد الأقصى ({preset.unit}):</span>
+                <span className="text-[11px] text-slate-400 block">
+                  {isAr ? `الحد الأقصى (${preset.unit}):` : `Maximum (${preset.unit}):`}
+                </span>
                 <input
                   type="number"
                   step="any"
                   value={maxVal}
+                  disabled={readOnly || isSweeping}
                   onChange={(e) => setMaxVal(Number(e.target.value))}
-                  className="w-28 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 font-mono text-xs text-white"
+                  className="w-28 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 font-mono text-xs text-white disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
             </div>
 
             <button
               type="button"
-              disabled={isSweeping}
+              disabled={readOnly || isSweeping}
+              title={readOnly ? (isAr ? 'وضع المشاهد لا يسمح بتشغيل المسح' : 'Viewer role cannot execute parametric sweeps') : undefined}
               onClick={handleRunParametricSweep}
-              className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-500 hover:to-sky-500 text-white font-bold text-xs shadow-lg shadow-indigo-950/50 flex items-center gap-2 transition-all active:scale-95 disabled:opacity-50"
+              className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-500 hover:to-sky-500 text-white font-bold text-xs shadow-lg shadow-indigo-950/50 flex items-center gap-2 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isSweeping ? <Loader2 className="w-4 h-4 animate-spin text-sky-200" /> : <Play className="w-4 h-4 fill-current" />}
-              <span>{isSweeping ? 'جاري التنفيذ عبر حاويات Docker...' : 'تشغيل المسح الحقيقي على Docker'}</span>
+              <span>
+                {readOnly
+                  ? isAr
+                    ? 'قراءة فقط (Viewer)'
+                    : 'Read-Only (Viewer)'
+                  : isSweeping
+                    ? isAr
+                      ? 'جاري التنفيذ عبر عنقود الحوسبة...'
+                      : 'Running on Compute Cluster...'
+                    : isAr
+                      ? 'تشغيل المسح البارامتري'
+                      : 'Run Parametric Sweep'}
+              </span>
             </button>
           </div>
 
@@ -669,17 +772,23 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
           {designPoints.length === 0 ? (
             <div className="text-center py-12 text-slate-400 space-y-3">
               <BarChart3 className="w-12 h-12 text-slate-600 mx-auto" />
-              <p className="text-sm font-semibold text-slate-300">لم يتم تشغيل أي مسح بارامتري بعد</p>
+              <p className="text-sm font-semibold text-slate-300">
+                {isAr ? 'لم يتم تشغيل أي مسح بارامتري بعد' : 'No parametric sweep executed yet'}
+              </p>
               <p className="text-xs text-slate-500">
-                اختر المتغير ونطاق القيم واضغط "تشغيل المسح الحقيقي على Docker" لإرسال الوظائف إلى Celery (:8000)
+                {isAr
+                  ? 'اختر المتغير ونطاق القيم واضغط "تشغيل المسح البارامتري" لإرسال الوظائف إلى عنقود الحوسبة.'
+                  : 'Select a sweep parameter and value range, then click "Run Parametric Sweep" to dispatch jobs to the compute cluster.'}
               </p>
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
                 <span className="font-bold text-slate-200 text-xs flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  مصفوفة نقاط التصميم الحقيقية (Design Points Matrix — Docker/Celery):
+                  {isAr
+                    ? 'مصفوفة نقاط التصميم الحقيقية (Design Points Matrix):'
+                    : 'Design Points Response Matrix:'}
                 </span>
 
                 <button
@@ -688,20 +797,20 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
                   className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>تصدير النتائج (CSV)</span>
+                  <span>{isAr ? 'تصدير النتائج (CSV)' : 'Export CSV'}</span>
                 </button>
               </div>
 
               <div className="overflow-x-auto rounded-2xl border border-slate-800 shadow-md">
-                <table className="w-full text-xs text-right">
+                <table className={`w-full text-xs ${isAr ? 'text-right' : 'text-left'}`}>
                   <thead>
                     <tr className="bg-slate-950 text-slate-400 border-b border-slate-800 font-mono">
                       <th className="py-2.5 px-3">DP</th>
-                      <th className="py-2.5 px-3">{preset.labelAr}</th>
+                      <th className="py-2.5 px-3">{presetLabel}</th>
                       <th className="py-2.5 px-3 text-sky-300">{designPoints[0]?.outputLabel1}</th>
                       <th className="py-2.5 px-3 text-emerald-300">{designPoints[0]?.outputLabel2}</th>
-                      <th className="py-2.5 px-3">المحرك</th>
-                      <th className="py-2.5 px-3">الحالة</th>
+                      <th className="py-2.5 px-3">{isAr ? 'المحرك' : 'Solver'}</th>
+                      <th className="py-2.5 px-3">{isAr ? 'الحالة' : 'Status'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80 bg-slate-950/60 font-mono">
@@ -752,7 +861,9 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
               {validPoints.length > 0 && (
                 <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
                   <span className="text-[11px] font-semibold text-slate-400 block">
-                    منحنى الاستجابة المستخرج من المحرك ({designPoints[0]?.outputLabel1}):
+                    {isAr
+                      ? `منحنى الاستجابة المستخرج من المحرك (${designPoints[0]?.outputLabel1}):`
+                      : `Solver Response Curve (${designPoints[0]?.outputLabel1}):`}
                   </span>
                   <div className="h-28 w-full bg-slate-900 rounded-xl border border-slate-800/80 p-3 flex items-end justify-between gap-2">
                     {designPoints.map((dp, i) => {

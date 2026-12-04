@@ -13,9 +13,12 @@ import {
   renderReportBody,
 } from '../utils/exporter';
 
+import { StudioLocale } from '../utils/i18n';
+
 interface ThesisReportTabProps {
   project: ThesisProject;
   onPrint: () => void;
+  locale?: StudioLocale;
 }
 
 const buttonBase =
@@ -23,7 +26,8 @@ const buttonBase =
 
 // The report shown (and printed) here is rendered by the same code as the exported Word/HTML files,
 // from the stored backend run only.
-export const ThesisReportTab: React.FC<ThesisReportTabProps> = ({ project, onPrint }) => {
+export const ThesisReportTab: React.FC<ThesisReportTabProps> = ({ project, onPrint, locale = 'en' }) => {
+  const isAr = locale === 'ar';
   const [exportError, setExportError] = useState<string | null>(null);
   const [reportFormat, setReportFormat] = useState<'industrial' | 'academic'>('industrial');
   const hasRun = hasRealSimulationRun(project);
@@ -123,9 +127,20 @@ export const ThesisReportTab: React.FC<ThesisReportTabProps> = ({ project, onPri
       </div>
 
       {!hasRun && (
-        <div className="rounded-lg border border-sky-500/30 bg-sky-950/40 px-4 py-2.5 text-xs text-sky-200 print:hidden flex items-center justify-between">
+        <div
+          dir={isAr ? 'rtl' : 'ltr'}
+          className="rounded-lg border border-sky-500/30 bg-sky-950/40 px-4 py-2.5 text-xs text-sky-200 print:hidden flex items-center justify-between"
+        >
           <span>
-            <strong>ملف التحقق التصميمي المبدئي (Pre-Run Verification Dossier) جاهز الآن:</strong> يتضمن التقرير معادلات الحفظ، مبررات نموذج الاضطراب، تدقيق الشروط الحدية، واستقلالية الشبكة. لتضمين مصفوفات المحاكاة الحقيقية وسجلات التقارب، اضغط على <strong>Run Simulation</strong> في الشريط العلوي.
+            {isAr ? (
+              <>
+                <strong>ملف التحقق التصميمي المبدئي (Pre-Run Verification Dossier) جاهز الآن:</strong> يتضمن التقرير معادلات الحفظ، مبررات نموذج الاضطراب، تدقيق الشروط الحدية، واستقلالية الشبكة. لتضمين مصفوفات المحاكاة الحقيقية وسجلات التقارب، اضغط على <strong>Run Simulation</strong> في الشريط العلوي.
+              </>
+            ) : (
+              <>
+                <strong>Pre-Run Verification Dossier ready:</strong> includes governing conservation equations, turbulence model rationale, boundary condition audit, and mesh independence plan. To embed live solver field matrices and convergence logs, click <strong>Run Simulation</strong> in the top toolbar.
+              </>
+            )}
           </span>
         </div>
       )}

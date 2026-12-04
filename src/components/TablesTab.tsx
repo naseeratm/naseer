@@ -26,8 +26,11 @@ import {
 import { EmptyState } from './EmptyState';
 import { RunDataTable } from './RunDataTable';
 
+import { StudioLocale } from '../utils/i18n';
+
 interface TablesTabProps {
   project: ThesisProject;
+  locale?: StudioLocale;
 }
 
 type ScopeMode = 'project' | 'all';
@@ -68,7 +71,8 @@ const StatusIcon: React.FC<{ status: string }> = ({ status }) => {
 };
 
 // Every table is built strictly from real stored backend jobs & runs (Zero-Mock).
-export const TablesTab: React.FC<TablesTabProps> = ({ project }) => {
+export const TablesTab: React.FC<TablesTabProps> = ({ project, locale = 'en' }) => {
+  const isAr = locale === 'ar';
   const report = useMemo(() => (hasRealSimulationRun(project) ? buildRealReport(project) : null), [project]);
   const sessionJobs = useMemo(() => buildSessionFallbackJobs(project), [project]);
 
@@ -97,12 +101,15 @@ export const TablesTab: React.FC<TablesTabProps> = ({ project }) => {
         setBackendJobs(Array.isArray(parsed.data.jobs) ? parsed.data.jobs : []);
         setJobsError(null);
       } catch (err: any) {
-        setJobsError(err?.message || 'تعذر قراءة سجل المهام من الخادم (:8000)');
+        setJobsError(
+          err?.message ||
+            (isAr ? 'تعذر قراءة سجل المهام من خادم المحاكاة' : 'Unable to load job history from the simulation server'),
+        );
       } finally {
         if (!silent) setLoadingJobs(false);
       }
     },
-    [project.id, scope],
+    [project.id, scope, isAr],
   );
 
   useEffect(() => {
@@ -206,7 +213,7 @@ export const TablesTab: React.FC<TablesTabProps> = ({ project }) => {
             <Activity className={`h-4 w-4 ${hasActiveJobs ? 'text-sky-400' : 'text-slate-400'}`} />
             <div>
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-200">
-                Project &amp; Cluster Study Runs Monitor (سجل المهام والجولات المتزامنة)
+                {isAr ? 'سجل المهام والجولات المتزامنة' : 'Project & Cluster Study Runs Monitor'}
               </h3>
               <p className="text-[10.5px] text-slate-400">
                 {allJobs.length} total · {activeCount} active · {completedCount} completed · {failedCount} failed/cancelled
@@ -267,7 +274,12 @@ export const TablesTab: React.FC<TablesTabProps> = ({ project }) => {
 
         {jobsError && (
           <div className="flex items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-950/30 px-3 py-1.5 text-[11px] text-amber-200">
-            <span>{jobsError} — يتم عرض السجلات المحفوظة في الجلسة الحالية إن وُجدت.</span>
+            <span>
+              {jobsError} —{' '}
+              {isAr
+                ? 'يتم عرض السجلات المحفوظة في الجلسة الحالية إن وُجدت.'
+                : 'Showing runs cached in the current session, if any.'}
+            </span>
           </div>
         )}
 

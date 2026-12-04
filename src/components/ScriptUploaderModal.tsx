@@ -28,12 +28,15 @@ import { SimulationInputs } from '../types/studio';
 import { generateLocalEngineeringProject } from '../utils/physicsEngine';
 import { parseEngineeringFilesOrArchive } from '../utils/fileParser';
 import { normalizeSolverResponse } from '../utils/normalizedSolverResults';
+import { StudioLocale } from '../utils/i18n';
 
 interface ScriptUploaderModalProps {
   isOpen: boolean;
   onClose: () => void;
   onAnalysisComplete: (project: ThesisProject) => void;
   simulationInputs?: SimulationInputs;
+  readOnly?: boolean;
+  locale?: StudioLocale;
 }
 
 export function ScriptUploaderModal({
@@ -41,7 +44,10 @@ export function ScriptUploaderModal({
   onClose,
   onAnalysisComplete,
   simulationInputs,
+  readOnly = false,
+  locale = 'en',
 }: ScriptUploaderModalProps) {
+  const isAr = locale === 'ar';
   const [filesList, setFilesList] = useState<IngestedFileItem[]>([]);
   const [isParsingFiles, setIsParsingFiles] = useState(false);
   const [directives, setDirectives] = useState('');
@@ -52,14 +58,14 @@ export function ScriptUploaderModal({
   const [selectedPreviewFile, setSelectedPreviewFile] = useState<IngestedFileItem | null>(null);
   const [isPasteTextOpen, setIsPasteTextOpen] = useState(false);
   const [pastedDocText, setPastedDocText] = useState('');
-  const [pastedDocTitle, setPastedDocTitle] = useState('thesis_specifications.docx');
+  const [pastedDocTitle, setPastedDocTitle] = useState('design_specifications.docx');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
 
   const handleFilesSelected = async (files: FileList | File[] | null) => {
-    if (!files || files.length === 0) return;
+    if (readOnly || !files || files.length === 0) return;
 
     setIsParsingFiles(true);
     setErrorMessage(null);
@@ -109,8 +115,8 @@ export function ScriptUploaderModal({
   };
 
   const handleAddPastedDoc = async () => {
-    if (!pastedDocText.trim()) return;
-    const name = pastedDocTitle.trim() || 'thesis_specifications.docx';
+    if (readOnly || !pastedDocText.trim()) return;
+    const name = pastedDocTitle.trim() || 'design_specifications.docx';
     const blob = new Blob([pastedDocText], { type: 'text/plain' });
     const file = new File([blob], name, { type: 'text/plain' });
     await handleFilesSelected([file]);
@@ -162,13 +168,18 @@ export function ScriptUploaderModal({
 
   // Open workspace setup without pretending equations were solved
   const handleOpenWorkspaceOnly = () => {
+    if (readOnly) return;
     setIsProcessing(true);
-    setProcessingStatus('جاري تجهيز مساحة العمل واستخلاص الشروط الحدية من الملفات...');
+    setProcessingStatus(
+      isAr
+        ? 'جاري تجهيز مساحة العمل واستخلاص الشروط الحدية من الملفات...'
+        : 'Preparing workspace and extracting boundary definitions from files…',
+    );
     setErrorMessage(null);
 
     try {
       const allContent = filesList
-        .map((f) => (f.content ? `=== [ملف: ${f.name}] (${f.category}) ===\n${f.content}` : ''))
+        .map((f) => (f.content ? `=== [File: ${f.name}] (${f.category}) ===\n${f.content}` : ''))
         .filter(Boolean)
         .join('\n\n');
       const primaryFile = filesList.find((f) => !f.isArchive && f.content) || filesList[0];
@@ -183,33 +194,50 @@ export function ScriptUploaderModal({
       project.attachedFilesCount = filesList.length;
       project.directivesApplied = directives;
       project.extractedSummary =
-        primaryFile?.summary || 'تم استيراد الملفات وإعداد مساحة العمل — اضغط تشغيل المحاكاة لحل المعادلات في Docker (:8000).';
+        primaryFile?.summary ||
+        (isAr
+          ? 'تم استيراد الملفات وإعداد مساحة العمل — اضغط تشغيل المحاكاة لحل المعادلات على عنقود الحوسبة.'
+          : 'Files imported and workspace initialized — click Run Simulation to solve on the compute cluster.');
 
       onAnalysisComplete(project);
       setIsProcessing(false);
       onClose();
     } catch (err: any) {
-      setErrorMessage('تعذر قراءة الملفات وتجهيز مساحة العمل: ' + String(err));
+      setErrorMessage(
+        (isAr ? 'تعذر قراءة الملفات وتجهيز مساحة العمل: ' : 'Failed to parse files and initialize workspace: ') +
+          String(err),
+      );
       setIsProcessing(false);
     }
   };
 
-  // Upload to Docker (:8000) /api/upload-model and run genuine solver via Celery
+  // Upload to backend /api/upload-model and run genuine solver via Celery
   const handleExecuteOnDocker = async () => {
+    if (readOnly) return;
     if (filesList.length === 0) {
-      setErrorMessage('يرجى إرفاق ملف هندسي أولاً (.stl, .step, .inp, .zip, .jou, ...).');
+      setErrorMessage(
+        isAr
+          ? 'يرجى إرفاق ملف هندسي أولاً (.stl, .step, .inp, .zip, .jou, ...).'
+          : 'Please attach an engineering file first (.stl, .step, .inp, .zip, .jou, …).',
+      );
       return;
     }
 
     setIsProcessing(true);
     setErrorMessage(null);
-    setProcessingStatus('جاري رفع النموذج إلى حاوية Docker (:8000) وفحصه...');
+    setProcessingStatus(
+      isAr ? 'جاري رفع النموذج إلى خادم المحاكاة وفحصه...' : 'Uploading model to compute server and inspecting geometry…',
+    );
 
     try {
       const primaryItem = filesList[0];
       const rawFile = toRawFile(primaryItem);
       if (!rawFile) {
-        throw new Error(`تعذر قراءة المحتوى الثنائي أو النصي للملف: ${primaryItem.name}`);
+        throw new Error(
+          isAr
+            ? `تعذر قراءة المحتوى الثنائي أو النصي للملف: ${primaryItem.name}`
+            : `Unable to read binary or text content of file: ${primaryItem.name}`,
+        );
       }
 
       const form = new FormData();
@@ -223,11 +251,15 @@ export function ScriptUploaderModal({
       });
       const uploaded = await uploadRes.json();
       if (!uploadRes.ok || !uploaded.success) {
-        throw new Error(uploaded?.error || uploaded?.detail || `فشل رفع الملف (${uploadRes.status})`);
+        throw new Error(
+          uploaded?.error ||
+            uploaded?.detail ||
+            (isAr ? `فشل رفع الملف (${uploadRes.status})` : `File upload failed (HTTP ${uploadRes.status})`),
+        );
       }
 
       const allContent = filesList
-        .map((f) => (f.content ? `=== [ملف: ${f.name}] ===\n${f.content}` : ''))
+        .map((f) => (f.content ? `=== [File: ${f.name}] ===\n${f.content}` : ''))
         .filter(Boolean)
         .join('\n\n');
 
@@ -240,7 +272,9 @@ export function ScriptUploaderModal({
       );
       project.attachedFilesCount = filesList.length;
       project.directivesApplied = directives;
-      project.extractedSummary = `تم رفع ${uploaded.filename} إلى Docker (${uploaded.parsed_type || primaryItem.extension}).`;
+      project.extractedSummary = isAr
+        ? `تم رفع ${uploaded.filename} إلى خادم المحاكاة (${uploaded.parsed_type || primaryItem.extension}).`
+        : `Uploaded ${uploaded.filename} to compute server (${uploaded.parsed_type || primaryItem.extension}).`;
 
       const simType =
         simulationInputs?.simulationType ||
@@ -333,7 +367,9 @@ export function ScriptUploaderModal({
         simPayload.inp_deck = primaryItem.content;
       }
 
-      setProcessingStatus('جاري تشغيل المحاكاة الفعلية عبر Docker (:8000)...');
+      setProcessingStatus(
+        isAr ? 'جاري تشغيل المحاكاة الفعلية عبر عنقود الحوسبة...' : 'Dispatching simulation to compute cluster…',
+      );
       const runRes = await fetch('/api/run-simulation', {
         method: 'POST',
         headers: withEnterpriseAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -341,7 +377,11 @@ export function ScriptUploaderModal({
       });
       const runData = await runRes.json();
       if (!runRes.ok) {
-        throw new Error(runData?.error || runData?.message || `فشل إرسال المهمة (${runRes.status})`);
+        throw new Error(
+          runData?.error ||
+            runData?.message ||
+            (isAr ? `فشل إرسال المهمة (${runRes.status})` : `Job dispatch failed (HTTP ${runRes.status})`),
+        );
       }
 
       let finalJobResult = runData.result;
@@ -356,13 +396,17 @@ export function ScriptUploaderModal({
           if (!jobRes.ok) continue;
           const job = await jobRes.json();
           const st = String(job.status || '').toUpperCase();
-          setProcessingStatus(`جاري التنفيذ في Celery (${st}${job.progress ? ` - ${job.progress}%` : ''})...`);
+          setProcessingStatus(
+            isAr
+              ? `جاري التنفيذ في عنقود الحوسبة (${st}${job.progress ? ` - ${job.progress}%` : ''})...`
+              : `Running on compute worker (${st}${job.progress ? ` — ${job.progress}%` : ''})…`,
+          );
           if (st === 'COMPLETED') {
             finalJobResult = job.result;
             break;
           }
           if (st === 'FAILED' || st === 'CANCELLED') {
-            throw new Error(job.error || 'فشلت المحاكاة داخل حاوية Docker.');
+            throw new Error(job.error || (isAr ? 'فشلت المحاكاة داخل حاوية الحوسبة.' : 'Simulation failed on compute worker.'));
           }
         }
       }
@@ -388,14 +432,24 @@ export function ScriptUploaderModal({
       setIsProcessing(false);
       onClose();
     } catch (err: any) {
-      setErrorMessage(err?.message || 'تعذر الاتصال ببوابة Docker (:8000). تأكد من تشغيل docker compose.');
+      setErrorMessage(
+        err?.message ||
+          (isAr
+            ? 'تعذر الاتصال ببوابة الحوسبة. تأكد من جاهزية خادم المحاكاة.'
+            : 'Unable to reach the compute server. Verify that the solver gateway is running.'),
+      );
       setIsProcessing(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden font-['Cairo',sans-serif]">
+    <div
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200"
+    >
+      <div
+        className={`bg-slate-900 border border-slate-800 rounded-3xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden ${isAr ? "font-['Cairo',sans-serif]" : ''}`}
+      >
         {/* Header */}
         <div className="p-5 border-b border-slate-800 flex items-center justify-between bg-slate-900/90">
           <div className="flex items-center gap-3">
@@ -404,10 +458,12 @@ export function ScriptUploaderModal({
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
-                استيراد وتحليل ملفات ومخططات هندسية إضافية
+                {isAr ? 'استيراد وتحليل ملفات ومخططات هندسية' : 'Import CAD Geometry, Meshes & Solver Decks'}
               </h3>
               <p className="text-xs text-slate-400">
-                استقبال ومعالجة لملفات الأكواد والجداول والمستندات والصور الهندسية
+                {isAr
+                  ? 'استقبال ومعالجة ملفات الهندسة ثلاثية الأبعاد والسكربتات والجداول والمستندات'
+                  : 'Ingest STEP/STL geometry, CalculiX/OpenFOAM decks, scripts, tables, and technical specifications'}
               </p>
             </div>
           </div>
@@ -421,20 +477,37 @@ export function ScriptUploaderModal({
 
         {/* Modal Body */}
         <div className="p-6 overflow-y-auto space-y-6 flex-1 text-xs">
+          {readOnly && (
+            <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/30 text-amber-200 text-xs">
+              {isAr
+                ? 'وضع القراءة فقط (Viewer): لا يمكنك استيراد ملفات جديدة أو إطلاق محاكاة.'
+                : 'Read-only Viewer mode: file upload, workspace import, and solver execution are disabled.'}
+            </div>
+          )}
+
           {/* Multi-Format Dropzone */}
           <div
-            onClick={() => fileInputRef.current?.click()}
-            onDragOver={(e) => e.preventDefault()}
+            onClick={() => {
+              if (!readOnly) fileInputRef.current?.click();
+            }}
+            onDragOver={(e) => {
+              if (!readOnly) e.preventDefault();
+            }}
             onDrop={(e) => {
               e.preventDefault();
-              handleFilesSelected(e.dataTransfer.files);
+              if (!readOnly) handleFilesSelected(e.dataTransfer.files);
             }}
-            className="border-2 border-dashed border-slate-700 hover:border-sky-500 bg-slate-950/70 hover:bg-slate-950 rounded-2xl p-6 text-center cursor-pointer transition-all group"
+            className={`border-2 border-dashed rounded-2xl p-6 text-center transition-all group ${
+              readOnly
+                ? 'border-slate-800 bg-slate-950/40 opacity-60 cursor-not-allowed'
+                : 'border-slate-700 hover:border-sky-500 bg-slate-950/70 hover:bg-slate-950 cursor-pointer'
+            }`}
           >
             <input
               ref={fileInputRef}
               type="file"
               multiple
+              disabled={readOnly}
               accept=".stl,.step,.stp,.iges,.igs,.msh,.obj,.inp,.cas,.dat,.cdb,.zip,.wbpz,.docx,.doc,.docm,.rtf,.pdf,.txt,.py,.jou,.mac,.m,.xlsx,.xls,.csv,.png,.jpg,.jpeg,.svg,.webp"
               className="hidden"
               onChange={(e) => handleFilesSelected(e.target.files)}
@@ -447,28 +520,41 @@ export function ScriptUploaderModal({
               )}
             </div>
             <h4 className="text-sm font-bold text-slate-200">
-              {isParsingFiles ? 'جاري فحص وقراءة محتويات المستند والملفات المرفقة...' : 'انقر لاختيار ملف CAD (.stl/.step) أو (.inp/.zip/.msh) أو المستندات'}
+              {isParsingFiles
+                ? isAr
+                  ? 'جاري فحص وقراءة محتويات الملفات المرفقة...'
+                  : 'Inspecting and parsing attached engineering files…'
+                : isAr
+                  ? 'انقر لاختيار ملف CAD (.stl/.step) أو (.inp/.zip/.msh) أو المستندات'
+                  : 'Click or drag & drop CAD (.stl, .step), Solver Decks (.inp, .msh, .zip), or Specifications'}
             </h4>
             <p className="text-[11px] text-slate-400 mt-1">
-              يدعم الهندسة ثلاثية الأبعاد (.stl, .step)، ملفات CalculiX/OpenFOAM (.inp, .msh, .zip)، بايثون (.py)، والمستندات (.docx, .pdf, .xlsx)
+              {isAr
+                ? 'يدعم الهندسة ثلاثية الأبعاد (.stl, .step)، ملفات CalculiX/OpenFOAM (.inp, .msh, .zip)، بايثون (.py)، والمستندات (.docx, .pdf, .xlsx)'
+                : 'Supports 3D CAD (.stl, .step, .iges), CalculiX/OpenFOAM (.inp, .msh, .zip), Python (.py), and documents (.docx, .pdf, .xlsx)'}
             </p>
           </div>
 
-          {/* Alternative: Direct Word / Document Text Paste */}
+          {/* Alternative: Direct Document Text Paste */}
           <div className="bg-slate-950/60 border border-slate-800 rounded-xl overflow-hidden">
             <div className="p-3 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <FileText className="w-4 h-4 text-sky-400" />
                 <span className="text-xs font-semibold text-slate-300">
-                  هل تفضل لصق نص المواصفات الهندسية أو شروط التشغيل مباشرة؟
+                  {isAr
+                    ? 'هل تفضل لصق نص المواصفات الهندسية أو شروط التشغيل مباشرة؟'
+                    : 'Prefer pasting engineering specifications or operating conditions directly?'}
                 </span>
               </div>
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => setIsPasteTextOpen(!isPasteTextOpen)}
-                className="text-xs text-sky-400 font-bold hover:underline"
+                className="text-xs text-sky-400 font-bold hover:underline disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                {isPasteTextOpen ? 'إغلاق المحرر' : 'فتح محرر اللصق المباشر'}
+                {isPasteTextOpen
+                  ? isAr ? 'إغلاق المحرر' : 'Close Editor'
+                  : isAr ? 'فتح محرر اللصق المباشر' : 'Open Direct Paste Editor'}
               </button>
             </div>
 
@@ -476,26 +562,34 @@ export function ScriptUploaderModal({
               <div className="p-4 border-t border-slate-800 space-y-3 bg-slate-950">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-                    <span className="text-slate-400">عنوان المستند:</span>
+                    <span className="text-slate-400">{isAr ? 'عنوان المستند:' : 'Document Title:'}</span>
                     <input
                       type="text"
+                      disabled={readOnly}
                       value={pastedDocTitle}
                       onChange={(e) => setPastedDocTitle(e.target.value)}
-                      className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-sky-300 focus:outline-none"
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-sky-300 focus:outline-none disabled:opacity-50"
                       placeholder="design_specifications.docx"
                     />
                   </div>
                   <span className="text-[11px] text-slate-400">
-                    انسخ محتوى مستند المواصفات (Ctrl+A ثم Ctrl+C) والصقه هنا مباشرة
+                    {isAr
+                      ? 'انسخ محتوى مستند المواصفات والصقه هنا مباشرة'
+                      : 'Copy specification text and paste it directly below'}
                   </span>
                 </div>
 
                 <textarea
                   rows={5}
+                  disabled={readOnly}
                   value={pastedDocText}
                   onChange={(e) => setPastedDocText(e.target.value)}
-                  placeholder="الصق المواصفات الهندسية أو الشروط الحدية ومعاملات التشغيل هنا..."
-                  className="w-full p-3 rounded-xl bg-slate-900 border border-slate-800 font-sans text-xs text-slate-200 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none leading-relaxed resize-y"
+                  placeholder={
+                    isAr
+                      ? 'الصق المواصفات الهندسية أو الشروط الحدية ومعاملات التشغيل هنا...'
+                      : 'Paste engineering specifications, boundary conditions, or operating parameters here…'
+                  }
+                  className="w-full p-3 rounded-xl bg-slate-900 border border-slate-800 font-sans text-xs text-slate-200 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none leading-relaxed resize-y disabled:opacity-50"
                 />
 
                 <div className="flex items-center justify-end gap-2">
@@ -504,16 +598,16 @@ export function ScriptUploaderModal({
                     onClick={() => setIsPasteTextOpen(false)}
                     className="px-3 py-1.5 rounded-lg text-slate-400 hover:text-slate-200 text-xs"
                   >
-                    إلغاء
+                    {isAr ? 'إلغاء' : 'Cancel'}
                   </button>
                   <button
                     type="button"
                     onClick={handleAddPastedDoc}
-                    disabled={!pastedDocText.trim()}
+                    disabled={readOnly || !pastedDocText.trim()}
                     className="px-4 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs shadow-md shadow-sky-900/30 flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <FileCheck className="w-3.5 h-3.5" />
-                    <span>إدراج نص الوورد في التحليل</span>
+                    <span>{isAr ? 'إدراج النص في التحليل' : 'Attach Specification Text'}</span>
                   </button>
                 </div>
               </div>
@@ -526,14 +620,15 @@ export function ScriptUploaderModal({
               <div className="flex items-center justify-between text-slate-300 font-semibold">
                 <span className="flex items-center gap-1.5 text-emerald-400">
                   <CheckCircle2 className="w-4 h-4" />
-                  الملفات المستوردة ({filesList.length}):
+                  {isAr ? `الملفات المستوردة (${filesList.length}):` : `Staged Files (${filesList.length}):`}
                 </span>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => setFilesList([])}
-                  className="text-rose-400 hover:underline font-normal text-[11px]"
+                  className="text-rose-400 hover:underline font-normal text-[11px] disabled:opacity-40"
                 >
-                  مسح الكل
+                  {isAr ? 'مسح الكل' : 'Clear All'}
                 </button>
               </div>
 
@@ -575,15 +670,16 @@ export function ScriptUploaderModal({
                         type="button"
                         onClick={() => setSelectedPreviewFile(f)}
                         className="p-1.5 text-sky-400 hover:bg-slate-900 rounded-lg transition-colors"
-                        title="معاينة محتوى الملف"
+                        title={isAr ? 'معاينة محتوى الملف' : 'Preview file content'}
                       >
                         <Eye className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
+                        disabled={readOnly}
                         onClick={() => handleRemoveFile(f.id)}
-                        className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-900 rounded-lg transition-colors"
-                        title="إزالة"
+                        className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-900 rounded-lg transition-colors disabled:opacity-40"
+                        title={isAr ? 'إزالة' : 'Remove'}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -597,17 +693,26 @@ export function ScriptUploaderModal({
           {/* Domain Selection */}
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-300 block">
-              المجال الهندسي للنموذج:
+              {isAr ? 'المجال الهندسي للنموذج:' : 'Target Physics Domain:'}
             </label>
             <select
+              disabled={readOnly}
               value={projectField}
               onChange={(e) => setProjectField(e.target.value as any)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 focus:border-sky-500 text-xs text-slate-200 focus:outline-none"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 focus:border-sky-500 text-xs text-slate-200 focus:outline-none disabled:opacity-50"
             >
-              <option value="CFD">ميكانيكا الموائع الحسابية والتدفق (CFD)</option>
-              <option value="FEA">التحليل الإنشائي والعناصر المحدودة (FEA)</option>
-              <option value="Thermal">الانتقال الحراري والديناميكا الحرارية</option>
-              <option value="Multiphysics">محاكاة متعددة المجالات (Multiphysics)</option>
+              <option value="CFD">
+                {isAr ? 'ميكانيكا الموائع الحسابية والتدفق (CFD)' : 'Computational Fluid Dynamics (CFD)'}
+              </option>
+              <option value="FEA">
+                {isAr ? 'التحليل الإنشائي والعناصر المحدودة (FEA)' : 'Structural Finite Element Analysis (FEA)'}
+              </option>
+              <option value="Thermal">
+                {isAr ? 'الانتقال الحراري والديناميكا الحرارية' : 'Thermal & Heat Transfer Analysis'}
+              </option>
+              <option value="Multiphysics">
+                {isAr ? 'محاكاة متعددة المجالات (Multiphysics)' : 'Coupled Multiphysics (CHT / FSI)'}
+              </option>
             </select>
           </div>
 
@@ -616,16 +721,21 @@ export function ScriptUploaderModal({
             <label className="text-xs font-semibold text-slate-300 flex items-center justify-between">
               <span className="flex items-center gap-1.5">
                 <Settings className="w-3.5 h-3.5 text-amber-400" />
-                توجيهات وملاحظات المهندس على الملف:
+                {isAr ? 'توجيهات وملاحظات المهندس على الملف:' : 'Engineering Notes & Boundary Directives:'}
               </span>
-              <span className="text-[11px] text-slate-500">اختياري</span>
+              <span className="text-[11px] text-slate-500">{isAr ? 'اختياري' : 'Optional'}</span>
             </label>
             <textarea
               rows={3}
+              disabled={readOnly}
               value={directives}
               onChange={(e) => setDirectives(e.target.value)}
-              placeholder="اكتب توجيهاتك أو ملاحظاتك الهندسية لتطبيقها بدقة في التحليل..."
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 focus:border-sky-500 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none resize-none leading-relaxed"
+              placeholder={
+                isAr
+                  ? 'اكتب توجيهاتك أو ملاحظاتك الهندسية لتطبيقها بدقة في التحليل...'
+                  : 'Enter modeling notes, boundary directives, or solver constraints…'
+              }
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 focus:border-sky-500 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none resize-none leading-relaxed disabled:opacity-50"
             />
           </div>
 
@@ -636,7 +746,9 @@ export function ScriptUploaderModal({
               <div>
                 <p className="font-bold text-sky-300">{processingStatus}</p>
                 <p className="text-[11px] text-sky-400/80 mt-0.5">
-                  يتم إرسال الملفات مباشرة إلى خادم Docker (:8000) ومحركات OpenFOAM / CalculiX / Gmsh
+                  {isAr
+                    ? 'يتم إرسال الملفات مباشرة إلى عنقود الحوسبة ومحركات OpenFOAM / CalculiX / Gmsh'
+                    : 'Streaming files directly to the compute cluster for OpenFOAM / CalculiX / Gmsh processing'}
                 </p>
               </div>
             </div>
@@ -654,30 +766,30 @@ export function ScriptUploaderModal({
           <div className="flex items-center gap-2 text-slate-400 text-xs">
             <Cpu className="w-4 h-4 text-emerald-400" />
             <span>
-              التوجيه الفعلي:{' '}
-              <strong className="text-slate-200">
-                Docker Engine (:8000)
-              </strong>
+              {isAr ? 'التوجيه الفعلي:' : 'Target Runtime:'}{' '}
+              <strong className="text-slate-200">NASEER Compute Cluster</strong>
             </span>
           </div>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={isProcessing}
+              disabled={readOnly || isProcessing}
+              title={readOnly ? (isAr ? 'دور المشاهد للقراءة فقط' : 'Read-only Viewer role') : undefined}
               onClick={handleOpenWorkspaceOnly}
-              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-colors disabled:opacity-50"
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              فتح في مساحة العمل (بدون تشغيل المحاكي)
+              {isAr ? 'فتح في مساحة العمل (بدون تشغيل المحاكي)' : 'Import to Workspace Only'}
             </button>
 
             <button
               type="button"
-              disabled={isProcessing}
+              disabled={readOnly || isProcessing}
+              title={readOnly ? (isAr ? 'دور المشاهد للقراءة فقط' : 'Read-only Viewer role') : undefined}
               onClick={handleExecuteOnDocker}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors disabled:opacity-50"
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              رفع وتشغيل عبر Docker (:8000)
+              {isAr ? 'رفع وتشغيل عبر عنقود الحوسبة' : 'Upload & Run on Cluster'}
             </button>
           </div>
         </div>

@@ -434,7 +434,7 @@ export default function App() {
       material: mat,
       workbenchComponents: currentProject.workbenchComponents?.map((wb) =>
         wb.type === 'Engineering Data'
-          ? { ...wb, details: `${mat.name} (كثافة = ${mat.density})` }
+          ? { ...wb, details: `${mat.name} (${locale === 'ar' ? 'كثافة' : 'ρ'} = ${mat.density})` }
           : wb,
       ),
     });
@@ -1052,7 +1052,7 @@ export default function App() {
           ) : (
             <>
               <ErrorBoundary
-                title="3D WebGL Viewport Recovery / استعادة نافذة العرض ثلاثي الأبعاد"
+                title={locale === 'ar' ? 'استعادة نافذة العرض ثلاثي الأبعاد' : '3D WebGL Viewport Recovery'}
                 fallbackMessage="The Three.js WebGL 3D viewport encountered a rendering or GPU context error. Click Reset Panel to reinitialize the viewport without losing your project."
                 resetKey={currentProject.id}
                 onReset={() => setDocumentOpen(false)}
@@ -1173,11 +1173,11 @@ export default function App() {
                                   )}
 
                                   {activeTab === 'report' && (
-                                    <ThesisReportTab project={currentProject} onPrint={handlePrint} />
+                                    <ThesisReportTab project={currentProject} onPrint={handlePrint} locale={locale} />
                                   )}
 
                                   {activeTab === 'contours' && (
-                                    <ContoursTab project={currentProject} />
+                                    <ContoursTab project={currentProject} locale={locale} />
                                   )}
 
                                   {activeTab === 'mesh' && (
@@ -1200,7 +1200,7 @@ export default function App() {
                                     />
                                   )}
 
-                                  {activeTab === 'tables' && <TablesTab project={currentProject} />}
+                                  {activeTab === 'tables' && <TablesTab project={currentProject} locale={locale} />}
 
                                   {activeTab === 'overview' && (
                                     <OverviewTab
@@ -1209,6 +1209,7 @@ export default function App() {
                                       solverJobStatus={solver.solverJobStatus}
                                       solverLogs={solver.solverLogs}
                                       readOnly={isViewer}
+                                      locale={locale}
                                       onSolverFailed={() =>
                                         solver.setSolverJobStatus((status) =>
                                           status === 'cancelled' ? status : 'failed',
@@ -1337,6 +1338,8 @@ export default function App() {
               onClose={() => setIsUploadModalOpen(false)}
               onAnalysisComplete={workspace.handleStartProject}
               simulationInputs={simulationInputs}
+              readOnly={isViewer}
+              locale={locale}
             />
           </Suspense>
         </ErrorBoundary>
@@ -1353,6 +1356,7 @@ export default function App() {
               onClose={() => setIsCloudModalOpen(false)}
               config={cloudConfig}
               readOnly={isViewer}
+              locale={locale}
               onSaveConfig={async (newConfig) => {
                 setCloudConfig(newConfig);
                 if (newConfig.parallelCores && Number.isFinite(newConfig.parallelCores)) {
@@ -1448,6 +1452,7 @@ export default function App() {
               onInviteCollaborator={workspace.handleInviteProjectCollaborator}
               onRemoveCollaborator={workspace.handleRemoveProjectCollaborator}
               onOpenVVCertification={() => setIsAuditModalOpen(true)}
+              readOnly={isViewer}
               locale={locale}
             />
           </Suspense>
@@ -1483,6 +1488,8 @@ export default function App() {
               simulationInputs={simulationInputs}
               uploadedCadStl={cad.uploadedCadStl}
               onApplyMeshToStudy={cad.handleApplyMeshToStudy}
+              readOnly={isViewer}
+              locale={locale}
             />
           </Suspense>
         </ErrorBoundary>
@@ -1500,6 +1507,7 @@ export default function App() {
               onSelectMaterial={handleSelectMaterialFromDatabase}
               currentMaterialName={currentProject?.material?.name}
               readOnly={isViewer}
+              locale={locale}
             />
           </Suspense>
         </ErrorBoundary>
@@ -1518,6 +1526,8 @@ export default function App() {
               simulationInputs={simulationInputs}
               uploadedCadStl={cad.uploadedCadStl}
               viewportBoundaryMarkers={viewportBoundaryMarkers}
+              readOnly={isViewer}
+              locale={locale}
               onSweepComplete={(cases) => {
                 setCurrentProject((prev) => (prev ? { ...prev, casesMatrix: cases } : prev));
                 notify(
@@ -1542,6 +1552,7 @@ export default function App() {
               isOpen={isAuditModalOpen}
               onClose={() => setIsAuditModalOpen(false)}
               readOnly={isViewer}
+              locale={locale}
             />
           </Suspense>
         </ErrorBoundary>

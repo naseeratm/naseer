@@ -488,7 +488,68 @@ describe('Final Commercial Branding, Layout & UI Polish Invariants', () => {
   });
 });
 
+describe('Unified EN/AR Parity, Modal RBAC & Dark Scrollbar Invariants', () => {
+  it('enforces Viewer readOnly RBAC inside ProjectsLibraryModal, ScriptUploaderModal, MeshGenerativeTool, and ParametricSweepTool', () => {
+    const appSource = readRepoFile('src/App.tsx');
+    for (const modalName of [
+      'ProjectsLibraryModal',
+      'ScriptUploaderModal',
+      'MeshGenerativeTool',
+      'ParametricSweepTool',
+    ]) {
+      const propRe = new RegExp(`<${modalName}[\\s\\S]{0,4500}?readOnly=\\{isViewer\\}`);
+      assert.match(appSource, propRe, `App.tsx must pass readOnly={isViewer} into ${modalName}`);
 
+      const modalSource = readRepoFile(`src/components/${modalName}.tsx`);
+      assert.match(modalSource, /readOnly\?:\s*boolean/, `${modalName} must declare optional readOnly prop`);
+      assert.match(
+        modalSource,
+        /if\s*\([^)]*readOnly[^)]*\)\s*return/,
+        `${modalName} must guard mutation handlers against readOnly`,
+      );
+    }
+  });
 
+  it('passes locale and gates Arabic strings behind locale === "ar" across modals and analytics tabs', () => {
+    const appSource = readRepoFile('src/App.tsx');
+    const localizedComponents = [
+      'OverviewTab',
+      'ContoursTab',
+      'TablesTab',
+      'ThesisReportTab',
+      'ScriptUploaderModal',
+      'MeshGenerativeTool',
+      'ParametricSweepTool',
+      'ProjectsLibraryModal',
+      'AuditReportModal',
+      'CloudServerSettingsModal',
+      'MaterialsDatabaseModal',
+    ];
 
+    for (const comp of localizedComponents) {
+      const appRe = new RegExp(`<${comp}[\\s\\S]{0,4500}?locale=\\{locale\\}`);
+      assert.match(appSource, appRe, `App.tsx must pass locale={locale} into ${comp}`);
 
+      const src = readRepoFile(`src/components/${comp}.tsx`);
+      assert.match(src, /locale\?:\s*StudioLocale/, `${comp} must accept optional locale?: StudioLocale prop`);
+      assert.match(
+        src,
+        /locale\s*===\s*['"]ar['"]/,
+        `${comp} must gate Arabic text behind locale === 'ar'`,
+      );
+    }
+
+    const materialsSource = readRepoFile('src/components/MaterialsDatabaseModal.tsx');
+    assert.doesNotMatch(
+      materialsSource,
+      /All Materials \/ الكل|Engineering Materials Database \/ مكتبة المواد/,
+      'MaterialsDatabaseModal must not mix Arabic and English in the same default header or filter label',
+    );
+  });
+
+  it('defines dark theme scrollbar rules in src/index.css', () => {
+    const cssSource = readRepoFile('src/index.css');
+    assert.match(cssSource, /scrollbar-width:\s*thin/, 'src/index.css must configure thin dark scrollbars');
+    assert.match(cssSource, /::-webkit-scrollbar/, 'src/index.css must style WebKit scrollbars for dark theme');
+  });
+});

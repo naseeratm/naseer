@@ -37,8 +37,11 @@ const IsoSurface3DViewer = React.lazy(() =>
   import('./IsoSurface3DViewer').then((m) => ({ default: m.IsoSurface3DViewer })),
 );
 
+import { StudioLocale } from '../utils/i18n';
+
 interface ContoursTabProps {
   project: ThesisProject;
+  locale?: StudioLocale;
 }
 
 interface ProbeReading {
@@ -79,7 +82,8 @@ function parseThermalConductivity(project: ThesisProject): number | undefined {
 }
 
 // Contours, Temperature Gradient Maps, and Vector Fields come exclusively from the completed solver run.
-export const ContoursTab: React.FC<ContoursTabProps> = ({ project }) => {
+export const ContoursTab: React.FC<ContoursTabProps> = ({ project, locale = 'en' }) => {
+  const isAr = locale === 'ar';
   const hasRun = hasRealSimulationRun(project);
 
   const report = useMemo(() => (hasRun ? buildRealReport(project) : null), [project, hasRun]);
@@ -454,10 +458,14 @@ export const ContoursTab: React.FC<ContoursTabProps> = ({ project }) => {
       const fieldTag = viewMode === 'vectors' && vtkVectorField ? vtkVectorField.key : activeMatrix?.key ?? 'field';
       const filename = `${stem}_${viewMode}_${fieldTag}_300dpi.png`;
       await exportHighResPostMapPng(spec, filename);
-      setExportNotice(`تم تصدير الصورة عالية الدقة (2400×1500 px · 300 DPI): ${filename}`);
+      setExportNotice(
+        isAr
+          ? `تم تصدير الصورة عالية الدقة (2400×1500 px · 300 DPI): ${filename}`
+          : `Exported high-resolution image (2400×1500 px · 300 DPI): ${filename}`,
+      );
       setTimeout(() => setExportNotice(null), 4000);
     } catch (err) {
-      setExportNotice(err instanceof Error ? err.message : 'فشل تصدير الصورة.');
+      setExportNotice(err instanceof Error ? err.message : isAr ? 'فشل تصدير الصورة.' : 'Image export failed.');
     } finally {
       setExporting(false);
     }
@@ -688,7 +696,7 @@ export const ContoursTab: React.FC<ContoursTabProps> = ({ project }) => {
 
               {isoMesh && (
                 <ErrorBoundary
-                  title="3D Iso-Surface WebGL Viewer / عارض السطح المتساوي ثلاثي الأبعاد"
+                  title={isAr ? 'عارض السطح المتساوي ثلاثي الأبعاد (WebGL)' : '3D Iso-Surface WebGL Viewer'}
                   fallbackMessage="WebGL rendering encountered an error while displaying the volumetric iso-surface. Click Reset Panel to recover."
                 >
                   <React.Suspense fallback={<PanelLoadingFallback label="Loading 3D Iso-Surface Viewer…" />}>

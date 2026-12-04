@@ -19,6 +19,7 @@ import {
 import { ThesisProject, VtkFieldPayload } from '../types/thesis';
 import { SimulationInputs } from '../types/studio';
 import { withEnterpriseAuthHeaders } from '../utils/enterpriseAuth';
+import { StudioLocale } from '../utils/i18n';
 
 interface GmshHistogramBin {
   bin: string;
@@ -77,6 +78,8 @@ interface MeshGenerativeToolProps {
     patches?: GmshPatchItem[];
     cadFile?: { name: string; base64: string } | null;
   }) => void;
+  readOnly?: boolean;
+  locale?: StudioLocale;
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -96,7 +99,10 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
   simulationInputs,
   uploadedCadStl,
   onApplyMeshToStudy,
+  readOnly = false,
+  locale = 'en',
 }) => {
+  const isAr = locale === 'ar';
   const [widthX, setWidthX] = useState<number>(Number(simulationInputs?.widthX) || 1.0);
   const [heightY, setHeightY] = useState<number>(Number(simulationInputs?.heightY) || 0.4);
   const [depthZ, setDepthZ] = useState<number>(Number(simulationInputs?.depthZ) || 0.2);
@@ -184,7 +190,9 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
       ctx.font = '600 13px Inter, Cairo, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(
-        'لم يتم توليد شبكة ثلاثية الأبعاد بعد — اضغط "Generate Real Gmsh 3D Mesh" للتشبيك عبر Docker',
+        isAr
+          ? 'لم يتم توليد شبكة ثلاثية الأبعاد بعد — اضغط "Generate Gmsh 3D Mesh" للتشبيك عبر عنقود الحوسبة'
+          : 'No 3D mesh generated yet — click "Generate Gmsh 3D Mesh" to mesh on the compute cluster',
         rect.width / 2,
         rect.height / 2 - 8,
       );
@@ -259,11 +267,12 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
     }
     ctx.fill();
     ctx.stroke();
-  }, [gmshResult, zoomLevel, yaw, pitch, panOffset, activeCad, widthX, heightY, depthZ, meshSize, isOpen]);
+  }, [gmshResult, zoomLevel, yaw, pitch, panOffset, activeCad, widthX, heightY, depthZ, meshSize, isOpen, isAr]);
 
   if (!isOpen) return null;
 
   const handleCadFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (readOnly) return;
     const file = e.target.files?.[0];
     if (!file) return;
     const buf = await file.arrayBuffer();
@@ -272,8 +281,11 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
   };
 
   const handleRunGmshDockerMesher = async () => {
+    if (readOnly) return;
     if (!Number.isFinite(meshSize) || meshSize <= 0) {
-      setGmshError('مقاس العنصر الأساسي (h) يجب أن يكون رقماً موجباً.');
+      setGmshError(
+        isAr ? 'مقاس العنصر الأساسي (h) يجب أن يكون رقماً موجباً.' : 'Element size (h) must be a positive number.',
+      );
       return;
     }
     setGmshStatus('queued');
@@ -317,7 +329,9 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
 
       const taskId = payload?.task_id as string | undefined;
       if (!taskId) {
-        throw new Error('لم يرد task_id ولا بيانات شبكة صالحة من الخادم.');
+        throw new Error(
+          isAr ? 'لم يرد task_id ولا بيانات شبكة صالحة من الخادم.' : 'Server did not return a valid task_id or mesh payload.',
+        );
       }
 
       setGmshStatus('running');
@@ -333,31 +347,45 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
         if (st === 'COMPLETED') {
           const meshData = job.result?.mesh ?? job.result?.data ?? job.result;
           if (!meshData || !meshData.elements_count) {
-            throw new Error('اكتمال المهمة دون إرجاع عناصر شبكة صالحة من Gmsh.');
+            throw new Error(
+              isAr
+                ? 'اكتمال المهمة دون إرجاع عناصر شبكة صالحة من Gmsh.'
+                : 'Job completed without returning valid Gmsh elements.',
+            );
           }
           setGmshResult(meshData as GmshMeshResult);
           setGmshStatus('completed');
           return;
         }
         if (st === 'FAILED' || st === 'CANCELLED') {
-          throw new Error(String(job.error || `فشل تشبيك Gmsh داخل حاوية worker`));
+          throw new Error(
+            String(job.error || (isAr ? 'فشل تشبيك Gmsh داخل حاوية worker' : 'Gmsh meshing failed on compute worker')),
+          );
         }
       }
-      throw new Error('انتهت مهلة انتظار تشبيك Gmsh في Celery.');
+      throw new Error(isAr ? 'انتهت مهلة انتظار تشبيك Gmsh في Celery.' : 'Gmsh meshing job timed out waiting for worker.');
     } catch (err: unknown) {
       setGmshStatus('failed');
-      setGmshError(err instanceof Error ? err.message : 'تعذر تشغيل محرك Gmsh على عنقود الحوسبة.');
+      setGmshError(
+        err instanceof Error
+          ? err.message
+          : isAr
+            ? 'تعذر تشغيل محرك Gmsh على عنقود الحوسبة.'
+            : 'Unable to run Gmsh engine on compute cluster.',
+      );
     }
   };
 
   const handleApplyToActiveStudy = () => {
-    if (!gmshResult || !onApplyMeshToStudy) return;
+    if (readOnly || !gmshResult || !onApplyMeshToStudy) return;
     onApplyMeshToStudy({
       elementCount: gmshResult.elements_count,
       nodeCount: gmshResult.nodes_count,
       minOrthogonalQuality: gmshResult.min_quality ?? 0,
       maxSkewness: gmshResult.max_skewness ?? 0,
-      description: `شبكة Gmsh 3D حقيقية (Order ${gmshResult.element_order ?? elementOrder}, ${gmshResult.elements_count} عنصر, جودة دنيا ${gmshResult.min_quality ?? '—'})`,
+      description: isAr
+        ? `شبكة Gmsh 3D حقيقية (Order ${gmshResult.element_order ?? elementOrder}, ${gmshResult.elements_count} عنصر, جودة دنيا ${gmshResult.min_quality ?? '—'})`
+        : `Gmsh 3D Mesh (Order ${gmshResult.element_order ?? elementOrder}, ${gmshResult.elements_count} elements, min quality ${gmshResult.min_quality ?? '—'})`,
       vtkData: gmshResult.vtk_data,
       meshSize,
       elementOrder: (gmshResult.element_order === 2 ? 2 : elementOrder) as 1 | 2,
@@ -370,7 +398,11 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
       patches: gmshResult.patches,
       cadFile: localCad,
     });
-    setAppliedFeedback('تم اعتماد شبكة Gmsh ومزامنة جميع مقاسات التشبيك والرتبة مع الاستوديو والمحلل!');
+    setAppliedFeedback(
+      isAr
+        ? 'تم اعتماد شبكة Gmsh ومزامنة جميع مقاسات التشبيك والرتبة مع الاستوديو والمحلل!'
+        : 'Gmsh mesh applied and synchronized with active study inputs.',
+    );
     setTimeout(() => setAppliedFeedback(null), 3500);
   };
 
@@ -414,7 +446,7 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
   const totalQualityCount = (gmshResult?.quality_histogram || []).reduce((acc, b) => acc + b.count, 0) || 1;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-slate-950 text-slate-100">
+    <div dir={isAr ? 'rtl' : 'ltr'} className="fixed inset-0 z-50 flex flex-col bg-slate-950 text-slate-100">
       {/* Header */}
       <header className="px-5 py-3 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3">
@@ -424,14 +456,16 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <h1 className="font-bold text-sm sm:text-base text-white">
-                مولد الشبيكات ثلاثي الأبعاد (Gmsh 3D Mesher · Compute Cluster)
+                {isAr ? 'مولد الشبيكات ثلاثي الأبعاد (Gmsh 3D Mesher)' : '3D Mesh Generator (Gmsh · Compute Cluster)'}
               </h1>
               <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                 Verified Physics Engine
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
-              تشبيك فعلي عبر Gmsh داخل حاوية Worker مع دعم STEP / IGES / STL ورتبة العناصر وطبقات الطبقة الحدية
+              {isAr
+                ? 'تشبيك فعلي عبر Gmsh داخل حاوية Worker مع دعم STEP / IGES / STL ورتبة العناصر وطبقات الطبقة الحدية'
+                : 'Production 3D Gmsh meshing with STEP / IGES / STL CAD support, element order control, and boundary-layer inflation'}
             </p>
           </div>
         </div>
@@ -444,18 +478,19 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
             className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Download className="w-3.5 h-3.5 text-sky-400" />
-            <span>تصدير سطح Gmsh (.STL)</span>
+            <span>{isAr ? 'تصدير سطح Gmsh (.STL)' : 'Export Surface (.STL)'}</span>
           </button>
 
           {onApplyMeshToStudy && (
             <button
               type="button"
-              disabled={!gmshResult}
+              disabled={readOnly || !gmshResult}
+              title={readOnly ? (isAr ? 'دور المشاهد للقراءة فقط' : 'Viewer role cannot modify study mesh') : undefined}
               onClick={handleApplyToActiveStudy}
               className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>اعتماد شبكة Gmsh بالمشروع</span>
+              <span>{isAr ? 'اعتماد شبكة Gmsh بالمشروع' : 'Apply Mesh to Study'}</span>
             </button>
           )}
 
@@ -482,22 +517,29 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12">
         {/* Left Controls */}
         <aside className="lg:col-span-3 bg-slate-900/70 border-l border-slate-800 p-4 overflow-y-auto space-y-4 text-xs">
+          {readOnly && (
+            <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/30 text-amber-200 text-[11px]">
+              {isAr ? 'وضع القراءة فقط: توليد الشبكة وتطبيقها معطلان.' : 'Read-only Viewer mode: mesh generation and applying changes are disabled.'}
+            </div>
+          )}
+
           <div className="space-y-2">
             <div className="flex items-center gap-1.5 font-bold text-slate-200">
               <Box className="w-4 h-4 text-sky-400" />
-              <span>مصدر الهندسة (Geometry Source)</span>
+              <span>{isAr ? 'مصدر الهندسة' : 'Geometry Source'}</span>
             </div>
 
             {uploadedCadStl && !localCad && (
               <label className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
+                  disabled={readOnly}
                   checked={useProjectCad}
                   onChange={(e) => setUseProjectCad(e.target.checked)}
                   className="accent-sky-500"
                 />
                 <span className="text-[11px] text-sky-300 truncate">
-                  استخدام مجسم المشروع: {uploadedCadStl.name}
+                  {isAr ? `استخدام مجسم المشروع: ${uploadedCadStl.name}` : `Use project CAD: ${uploadedCadStl.name}`}
                 </span>
               </label>
             )}
@@ -505,6 +547,7 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
             <input
               ref={cadFileInputRef}
               type="file"
+              disabled={readOnly}
               accept=".stl,.step,.stp,.iges,.igs,.brep"
               onChange={handleCadFileSelect}
               className="hidden"
@@ -512,18 +555,20 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
             <div className="flex gap-2">
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => cadFileInputRef.current?.click()}
-                className="flex-1 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold flex items-center justify-center gap-1.5"
+                className="flex-1 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Upload className="w-3.5 h-3.5 text-sky-400" />
-                <span>{localCad ? localCad.name : 'رفع STEP / STL للتشبيك'}</span>
+                <span>{localCad ? localCad.name : isAr ? 'رفع STEP / STL للتشبيك' : 'Upload STEP / STL'}</span>
               </button>
               {localCad && (
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => setLocalCad(null)}
-                  className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-rose-900/50 text-slate-400 hover:text-rose-300 border border-slate-700"
-                  title="إلغاء الملف المرفوع والعودة للصندوق الهندسي"
+                  className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-rose-900/50 text-slate-400 hover:text-rose-300 border border-slate-700 disabled:opacity-40"
+                  title={isAr ? 'إلغاء الملف المرفوع والعودة للصندوق الهندسي' : 'Clear uploaded CAD and revert to box domain'}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -533,7 +578,9 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
 
           {!activeCad && (
             <div className="space-y-2 pt-2 border-t border-slate-800">
-              <span className="font-bold text-slate-200 block">أبعاد الصندوق الثلاثي (Domain Box, m)</span>
+              <span className="font-bold text-slate-200 block">
+                {isAr ? 'أبعاد الصندوق الثلاثي (m)' : 'Domain Box Dimensions (m)'}
+              </span>
               <div className="grid grid-cols-3 gap-2 font-mono">
                 <div>
                   <label className="text-[10px] text-slate-400 block mb-0.5">Width X</label>
@@ -541,9 +588,10 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                     type="number"
                     step="0.01"
                     min="0.001"
+                    disabled={readOnly}
                     value={widthX}
                     onChange={(e) => setWidthX(Number(e.target.value) || 0.1)}
-                    className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200"
+                    className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 disabled:opacity-50"
                   />
                 </div>
                 <div>
@@ -552,9 +600,10 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                     type="number"
                     step="0.01"
                     min="0.001"
+                    disabled={readOnly}
                     value={heightY}
                     onChange={(e) => setHeightY(Number(e.target.value) || 0.1)}
-                    className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200"
+                    className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 disabled:opacity-50"
                   />
                 </div>
                 <div>
@@ -563,9 +612,10 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                     type="number"
                     step="0.01"
                     min="0.001"
+                    disabled={readOnly}
                     value={depthZ}
                     onChange={(e) => setDepthZ(Number(e.target.value) || 0.1)}
-                    className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200"
+                    className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 disabled:opacity-50"
                   />
                 </div>
               </div>
@@ -575,7 +625,7 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
           <div className="space-y-3 pt-2 border-t border-slate-800">
             <div className="flex items-center gap-1.5 font-bold text-slate-200">
               <Layers className="w-4 h-4 text-emerald-400" />
-              <span>إعدادات Gmsh القياسية</span>
+              <span>{isAr ? 'إعدادات Gmsh القياسية' : 'Gmsh Meshing Parameters'}</span>
             </div>
 
             <div>
@@ -587,19 +637,23 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                 type="number"
                 step="0.005"
                 min="0.001"
+                disabled={readOnly}
                 value={meshSize}
                 onChange={(e) => setMeshSize(Number(e.target.value))}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-200"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-200 disabled:opacity-50"
               />
             </div>
 
             <div>
-              <span className="text-[11px] text-slate-400 block mb-1">Element Order (رتبة العنصر):</span>
+              <span className="text-[11px] text-slate-400 block mb-1">
+                {isAr ? 'رتبة العنصر (Element Order):' : 'Element Order:'}
+              </span>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => setElementOrder(1)}
-                  className={`py-1.5 rounded-lg border font-mono text-[11px] font-bold ${
+                  className={`py-1.5 rounded-lg border font-mono text-[11px] font-bold disabled:opacity-50 ${
                     elementOrder === 1
                       ? 'bg-sky-600/20 border-sky-500 text-sky-300'
                       : 'bg-slate-950 border-slate-800 text-slate-400'
@@ -609,8 +663,9 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => setElementOrder(2)}
-                  className={`py-1.5 rounded-lg border font-mono text-[11px] font-bold ${
+                  className={`py-1.5 rounded-lg border font-mono text-[11px] font-bold disabled:opacity-50 ${
                     elementOrder === 2
                       ? 'bg-purple-600/20 border-purple-500 text-purple-300'
                       : 'bg-slate-950 border-slate-800 text-slate-400'
@@ -623,7 +678,7 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
 
             <div>
               <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-400">Inflation Layers (الطبقة الحدية):</span>
+                <span className="text-slate-400">{isAr ? 'طبقات الطبقة الحدية:' : 'Inflation Layers:'}</span>
                 <span className="font-mono text-amber-400 font-bold">{inflationLayers} layers</span>
               </div>
               <input
@@ -631,9 +686,10 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                 min="0"
                 max="12"
                 step="1"
+                disabled={readOnly}
                 value={inflationLayers}
                 onChange={(e) => setInflationLayers(Number(e.target.value))}
-                className="w-full accent-amber-500"
+                className="w-full accent-amber-500 disabled:opacity-50"
               />
             </div>
 
@@ -645,9 +701,10 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                     type="number"
                     step="0.0005"
                     min="0.00001"
+                    disabled={readOnly}
                     value={firstLayerHeight}
                     onChange={(e) => setFirstLayerHeight(Number(e.target.value) || 0.001)}
-                    className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200"
+                    className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200 disabled:opacity-50"
                   />
                 </div>
                 <div>
@@ -657,9 +714,10 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                     step="0.05"
                     min="1.05"
                     max="2.0"
+                    disabled={readOnly}
                     value={growthRate}
                     onChange={(e) => setGrowthRate(Number(e.target.value) || 1.2)}
-                    className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200"
+                    className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200 disabled:opacity-50"
                   />
                 </div>
               </div>
@@ -668,15 +726,16 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
 
           <button
             type="button"
-            disabled={gmshStatus === 'queued' || gmshStatus === 'running'}
+            disabled={readOnly || gmshStatus === 'queued' || gmshStatus === 'running'}
+            title={readOnly ? (isAr ? 'دور المشاهد للقراءة فقط' : 'Viewer role cannot generate meshes') : undefined}
             onClick={handleRunGmshDockerMesher}
-            className="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-600 to-emerald-600 hover:from-sky-500 hover:to-emerald-500 text-white font-bold flex items-center justify-center gap-2 shadow-lg disabled:opacity-50"
+            className="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-600 to-emerald-600 hover:from-sky-500 hover:to-emerald-500 text-white font-bold flex items-center justify-center gap-2 shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Play className="w-4 h-4 fill-current" />
             <span>
               {gmshStatus === 'queued' || gmshStatus === 'running'
-                ? 'جاري التشبيك عبر Gmsh (Compute Cluster)...'
-                : 'Generate Gmsh 3D Mesh'}
+                ? isAr ? 'جاري التشبيك عبر Gmsh...' : 'Generating Gmsh 3D Mesh…'
+                : isAr ? 'توليد شبكة Gmsh ثلاثية الأبعاد' : 'Generate Gmsh 3D Mesh'}
             </span>
           </button>
 
@@ -690,7 +749,7 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
           {gmshResult?.patches && gmshResult.patches.length > 0 && (
             <div className="pt-2 border-t border-slate-800 space-y-1.5">
               <span className="text-[11px] font-bold text-slate-300 block">
-                الأسطح الفيزيائية المكتشفة (Gmsh Physical Groups):
+                {isAr ? 'الأسطح الفيزيائية المكتشفة (Physical Groups):' : 'Detected Gmsh Physical Groups:'}
               </span>
               <div className="max-h-32 overflow-y-auto space-y-1">
                 {gmshResult.patches.map((p) => (
@@ -787,12 +846,22 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
         <aside className="lg:col-span-3 bg-slate-900/70 p-4 overflow-y-auto space-y-4 text-xs">
           <div className="flex items-center gap-2">
             <Gauge className="w-4 h-4 text-emerald-400" />
-            <h2 className="font-bold text-sm text-slate-100">جودة شبكة Gmsh الحقيقية</h2>
+            <h2 className="font-bold text-sm text-slate-100">
+              {isAr ? 'جودة شبكة Gmsh الحقيقية' : 'Gmsh Mesh Quality Metrics'}
+            </h2>
           </div>
 
           {!gmshResult ? (
             <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-400 leading-relaxed">
-              تُعرض هنا مقاييس الجودة الفعلية المستخرجة من نواة Gmsh (<code className="text-sky-400">minSICN / gamma</code>) فور تشغيل التشبيك.
+              {isAr ? (
+                <>
+                  تُعرض هنا مقاييس الجودة الفعلية المستخرجة من نواة Gmsh (<code className="text-sky-400">minSICN / gamma</code>) فور تشغيل التشبيك.
+                </>
+              ) : (
+                <>
+                  Element quality diagnostics (<code className="text-sky-400">minSICN / gamma</code>) extracted directly from Gmsh will appear here once meshing completes.
+                </>
+              )}
             </div>
           ) : (
             <>
@@ -827,7 +896,7 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                 <div className="space-y-2 pt-3 border-t border-slate-800">
                   <h3 className="font-bold text-slate-200 flex items-center gap-1.5">
                     <Activity className="w-4 h-4 text-sky-400" />
-                    <span>توزيع الجودة من Gmsh (Histogram)</span>
+                    <span>{isAr ? 'توزيع الجودة من Gmsh (Histogram)' : 'Gmsh Quality Histogram'}</span>
                   </h3>
                   {gmshResult.quality_histogram.map((bin) => {
                     const pct = Number(((bin.count / totalQualityCount) * 100).toFixed(1));
