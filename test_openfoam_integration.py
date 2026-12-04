@@ -282,6 +282,64 @@ class TestOpenFOAMIntegration(unittest.TestCase):
                 self.assertEqual(resolved, str(fake_solver))
                 self.assertIsNone(_which_openfoam("nonexistentOpenFoamBinaryXYZ"))
 
+    def test_steady_laminar_selects_simplefoam_and_transient_selects_pimplefoam(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            case_root = Path(temporary) / "jobs"
+            case_root.mkdir()
+            launched_cmds = []
+
+            def record_run(command, cwd, **_kwargs):
+                launched_cmds.append(list(command))
+                if not str(command[0]).endswith(("blockMesh", "checkMesh", "foamToVTK")):
+                    (Path(cwd) / "100").mkdir(exist_ok=True)
+                return subprocess.CompletedProcess(command, 0, stdout="Time = 100\nEnd\n", stderr="")
+
+            with patch.dict(os.environ, {"OPENFOAM_CASE_ROOT": str(case_root)}), \
+                    patch("universal_dispatcher.shutil.which", side_effect=lambda name, *args, **kwargs: f"/usr/bin/{name}"), \
+                    patch("universal_dispatcher.subprocess.run", side_effect=record_run), \
+                    patch("universal_dispatcher._run_streaming_command", side_effect=_fake_streaming_runner(record_run)):
+                steady_out = call_openfoam_solver({
+                    "simulation_type": "CFD_Incompressible",
+                    "width_x": 1.0,
+                    "height_y": 0.1,
+                    "depth_z": 0.02,
+                    "mesh_size": 0.02,
+                    "velocity": 0.01,
+                    "density": 1000.0,
+                    "dynamic_viscosity": 0.01,
+                    "turbulence_model": "laminar",
+                    "max_iterations": 300,
+                    "convergence_tolerance": 1e-5,
+                })
+                steady_case = next(case_root.glob("openfoam-*"))
+                self.assertEqual(Path(steady_out["executable"]).stem, "simpleFoam")
+
+                ctrl = (steady_case / "system" / "controlDict").read_text(encoding="utf-8")
+                fv_schemes = (steady_case / "system" / "fvSchemes").read_text(encoding="utf-8")
+                fv_solution = (steady_case / "system" / "fvSolution").read_text(encoding="utf-8")
+                turb = (steady_case / "constant" / "turbulenceProperties").read_text(encoding="utf-8")
+                transport = (steady_case / "constant" / "transportProperties").read_text(encoding="utf-8")
+
+                self.assertIn("application simpleFoam;", ctrl)
+                self.assertIn("endTime 300;", ctrl)
+                self.assertIn("deltaT 1;", ctrl)
+                self.assertIn("ddtSchemes { default steadyState; }", fv_schemes)
+                self.assertIn("SIMPLE {", fv_solution)
+                self.assertIn("p 0.3;", fv_solution)
+                self.assertIn("U 0.7;", fv_solution)
+                self.assertIn("p 1.00e-05;", fv_solution)
+                self.assertIn("simulationType laminar;", turb)
+                self.assertIn("nu [0 2 -1 0 0 0 0] 1e-05;", transport)
+
+                transient_out = call_openfoam_solver({
+                    "simulation_type": "CFD_Incompressible",
+                    "time_mode": "transient",
+                    "turbulence_model": "laminar",
+                    "velocity": 0.01,
+                    "mesh_size": 0.05,
+                })
+                self.assertIn(Path(transient_out["executable"]).stem, {"pimpleFoam", "icoFoam"})
+
 
 if __name__ == "__main__":
     unittest.main()

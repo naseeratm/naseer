@@ -3313,7 +3313,7 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
         # Adaptive CFL time-stepping requires pimpleFoam (icoFoam has fixed deltaT only)
         candidates = ("pimpleFoam", "simpleFoam") if (mrf_requested or adaptive_dt) else ("pimpleFoam", "icoFoam", "simpleFoam")
     else:
-        candidates = ("simpleFoam", "pimpleFoam") if (turb_class["simulation_type"] != "laminar" or mrf_requested) else ("icoFoam", "simpleFoam", "pimpleFoam")
+        candidates = ("simpleFoam", "pimpleFoam") if (turb_class["simulation_type"] != "laminar" or mrf_requested) else ("simpleFoam", "pimpleFoam", "icoFoam")
 
     env = _openfoam_env()
     resolved = {name: _which_openfoam(name, env=env) for name in candidates}
@@ -3685,10 +3685,10 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
             encoding="utf-8",
         )
 
-    max_iters = int(data.get("solver_iterations") or (300 if solver_stem in {"simpleFoam", "buoyantSimpleFoam", "buoyantBoussinesqSimpleFoam"} else 1000))
+    max_iters = int(data.get("solver_iterations") or data.get("max_iterations") or (300 if solver_stem in {"simpleFoam", "buoyantSimpleFoam", "buoyantBoussinesqSimpleFoam"} else 1000))
     dt_val = max(1e-5, float(data.get("time_step") or 0.005))
     end_t_val = max(dt_val, float(data.get("end_time") or (0.5 if is_vof else 1.0)))
-    residual_target = max(1e-9, min(1e-2, float(data.get("residual_target") or 1e-4)))
+    residual_target = max(1e-9, min(1e-2, float(data.get("residual_target") or data.get("convergence_tolerance") or 1e-4)))
     relax_p = max(0.05, min(1.0, float(data.get("relaxation_p") or 0.3)))
     relax_u = max(0.05, min(1.0, float(data.get("relaxation_u") or 0.7)))
     relax_t = max(0.05, min(1.0, float(data.get("relaxation_t") or 0.7)))
