@@ -2011,10 +2011,41 @@ def _openfoam_env() -> Dict[str, str]:
         platform_libs = sorted((wm_path / "platforms").glob("*/lib")) if (wm_path / "platforms").is_dir() else []
         env["FOAM_LIBBIN"] = str(platform_libs[0]) if platform_libs else "/usr/lib"
 
-    if env["FOAM_APPBIN"] and env["FOAM_APPBIN"] not in env.get("PATH", ""):
-        env["PATH"] = f"{env['FOAM_APPBIN']}:{env.get('PATH', '')}".strip(":")
-    if env["FOAM_LIBBIN"] and env["FOAM_LIBBIN"] not in env.get("LD_LIBRARY_PATH", ""):
-        env["LD_LIBRARY_PATH"] = f"{env['FOAM_LIBBIN']}:{env.get('LD_LIBRARY_PATH', '')}".strip(":")
+    app_bin = env.get("FOAM_APPBIN", "")
+    if app_bin:
+        existing_path = [p for p in env.get("PATH", "").split(":") if p]
+        if app_bin not in existing_path:
+            env["PATH"] = ":".join([app_bin, *existing_path])
+
+    lib_bin = env.get("FOAM_LIBBIN", "")
+    lib_candidates: List[str] = []
+    if lib_bin:
+        lib_path = Path(lib_bin)
+        for sub in ("sys-openmpi", "openmpi-system"):
+            sub_dir = lib_path / sub
+            if sub_dir.is_dir():
+                lib_candidates.append(str(sub_dir))
+        lib_candidates.append(lib_bin)
+        ext_lib = env.get("FOAM_EXT_LIBBIN", "")
+        if ext_lib and Path(ext_lib).is_dir():
+            lib_candidates.append(ext_lib)
+        dummy_dir = lib_path / "dummy"
+        if dummy_dir.is_dir():
+            lib_candidates.append(str(dummy_dir))
+    else:
+        ext_lib = env.get("FOAM_EXT_LIBBIN", "")
+        if ext_lib and Path(ext_lib).is_dir():
+            lib_candidates.append(ext_lib)
+
+    existing_ld = [p for p in env.get("LD_LIBRARY_PATH", "").split(":") if p]
+    merged_ld: List[str] = []
+    seen_ld: set[str] = set()
+    for entry in (*lib_candidates, *existing_ld):
+        if entry and entry not in seen_ld:
+            seen_ld.add(entry)
+            merged_ld.append(entry)
+    if merged_ld:
+        env["LD_LIBRARY_PATH"] = ":".join(merged_ld)
     return env
 
 
@@ -4470,6 +4501,102 @@ def _ccx_id_lines(ids) -> str:
     return "".join(",".join(ids[start:start + 16]) + "\n" for start in range(0, len(ids), 16))
 
 
+def _ccx_elem_line(tup: Tuple[int, ...]) -> str:
+    """CalculiX allows at most 16 comma-separated entries per *ELEMENT data line."""
+    if len(tup) <= 16:
+        return ",".join(map(str, tup)) + "\n"
+    chunks = [tup[start:start + 16] for start in range(0, len(tup), 16)]
+    return ",\n".join(",".join(map(str, chunk)) for chunk in chunks) + "\n"
+
+
+def _generate_calculix_structured_box_mesh(
+    length: float,
+    height: float,
+    depth: float,
+    nx: int,
+    ny: int,
+    nz: int,
+    elem_type: str = "C3D8",
+) -> Tuple[
+    Dict[Tuple[int, int, int], int],
+    Dict[int, Tuple[float, float, float]],
+    List[Tuple[int, ...]],
+    Dict[int, Tuple[str, List[int]]],
+    List[int],
+]:
+    """Generate structured hexahedral box mesh for C3D8/DC3D8/C3D8T or quadratic 20-node C3D20R."""
+    nodes: Dict[Tuple[int, int, int], int] = {}
+    node_coords: Dict[int, Tuple[float, float, float]] = {}
+    elements: List[Tuple[int, ...]] = []
+    elem_conn: Dict[int, Tuple[str, List[int]]] = {}
+    top_layer_elem_ids: List[int] = []
+
+    is_quadratic_hex = elem_type.upper().startswith(("C3D20", "DC3D20"))
+    node_id = 1
+    for k in range(nz + 1):
+        for j in range(ny + 1):
+            for i in range(nx + 1):
+                nodes[(i, j, k)] = node_id
+                node_coords[node_id] = (length * i / nx, height * j / ny, depth * k / nz)
+                node_id += 1
+
+    edge_mid_nodes: Dict[Tuple[int, int], int] = {}
+
+    def _mid_edge_node(u: int, v: int) -> int:
+        nonlocal node_id
+        key = (u, v) if u < v else (v, u)
+        existing = edge_mid_nodes.get(key)
+        if existing is not None:
+            return existing
+        ux, uy, uz = node_coords[u]
+        vx, vy, vz = node_coords[v]
+        mid_id = node_id
+        node_id += 1
+        node_coords[mid_id] = (0.5 * (ux + vx), 0.5 * (uy + vy), 0.5 * (uz + vz))
+        edge_mid_nodes[key] = mid_id
+        return mid_id
+
+    element_id = 1
+    for k in range(nz):
+        for j in range(ny):
+            for i in range(nx):
+                n1 = nodes[(i, j, k)]
+                n2 = nodes[(i + 1, j, k)]
+                n3 = nodes[(i + 1, j + 1, k)]
+                n4 = nodes[(i, j + 1, k)]
+                n5 = nodes[(i, j, k + 1)]
+                n6 = nodes[(i + 1, j, k + 1)]
+                n7 = nodes[(i + 1, j + 1, k + 1)]
+                n8 = nodes[(i, j + 1, k + 1)]
+                if is_quadratic_hex:
+                    # Standard Abaqus / CalculiX 20-node brick ordering:
+                    # 1..8 corners, 9..12 (z=k edges), 13..16 (z=k+1 edges), 17..20 (z edges)
+                    conn = [
+                        n1, n2, n3, n4, n5, n6, n7, n8,
+                        _mid_edge_node(n1, n2),
+                        _mid_edge_node(n2, n3),
+                        _mid_edge_node(n3, n4),
+                        _mid_edge_node(n4, n1),
+                        _mid_edge_node(n5, n6),
+                        _mid_edge_node(n6, n7),
+                        _mid_edge_node(n7, n8),
+                        _mid_edge_node(n8, n5),
+                        _mid_edge_node(n1, n5),
+                        _mid_edge_node(n2, n6),
+                        _mid_edge_node(n3, n7),
+                        _mid_edge_node(n4, n8),
+                    ]
+                else:
+                    conn = [n1, n2, n3, n4, n5, n6, n7, n8]
+                elements.append((element_id, *conn))
+                elem_conn[element_id] = (elem_type, conn)
+                if j == ny - 1:
+                    top_layer_elem_ids.append(element_id)
+                element_id += 1
+
+    return nodes, node_coords, elements, elem_conn, top_layer_elem_ids
+
+
 def _parse_calculix_inp_mesh(inp_text: str) -> Tuple[Dict[int, Tuple[float, float, float]], Dict[int, Tuple[str, List[int]]]]:
     """Parse *NODE coordinates and *ELEMENT connectivity from any CalculiX .inp deck."""
     node_coords: Dict[int, Tuple[float, float, float]] = {}
@@ -4989,6 +5116,8 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
         and contact_mode_norm in {"frictional", "contact_frictionless", "tie"}
     )
 
+    top_layer_elem_ids: List[int] = []
+
     if not used_gmsh_cad:
         divisions = geometry.get("divisions", mesh.get("divisions", {})) if isinstance(mesh, Mapping) else {}
         if not isinstance(divisions, Mapping):
@@ -4999,7 +5128,14 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
         nx = max(1, int(divisions.get("x", mesh.get("nx", default_nx) if isinstance(mesh, Mapping) else default_nx)))
         ny = max(1, int(divisions.get("y", mesh.get("ny", default_ny) if isinstance(mesh, Mapping) else default_ny)))
         nz = max(1, int(divisions.get("z", mesh.get("nz", default_nz) if isinstance(mesh, Mapping) else default_nz)))
-        elem_type = "DC3D8" if is_thermal_only else ("C3D8T" if is_coupled_ts else "C3D8")
+        if is_thermal_only:
+            elem_type = "DC3D8"
+        elif is_coupled_ts:
+            elem_type = "C3D8T"
+        elif (not wants_twobody_contact) and element_order == 2:
+            elem_type = "C3D20R"
+        else:
+            elem_type = "C3D8"
 
         if wants_twobody_contact:
             ny = max(2, ny)
@@ -5031,28 +5167,18 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
                     return [nid for nid, (_, _, z) in node_coords.items() if abs(z - depth) <= tol]
                 return []
         else:
-            node_id = 1
-            for k in range(nz + 1):
-                for j in range(ny + 1):
-                    for i in range(nx + 1):
-                        nodes[(i, j, k)] = node_id
-                        node_coords[node_id] = (length * i / nx, height * j / ny, depth * k / nz)
-                        node_id += 1
-            element_id = 1
-            for k in range(nz):
-                for j in range(ny):
-                    for i in range(nx):
-                        conn = [
-                            nodes[(i, j, k)], nodes[(i + 1, j, k)], nodes[(i + 1, j + 1, k)], nodes[(i, j + 1, k)],
-                            nodes[(i, j, k + 1)], nodes[(i + 1, j, k + 1)], nodes[(i + 1, j + 1, k + 1)], nodes[(i, j + 1, k + 1)],
-                        ]
-                        elements.append((element_id, *conn))
-                        elem_conn[element_id] = (elem_type, conn)
-                        element_id += 1
+            nodes, node_coords, elements, elem_conn, top_layer_elem_ids = _generate_calculix_structured_box_mesh(
+                length,
+                height,
+                depth,
+                nx,
+                ny,
+                nz,
+                elem_type=elem_type,
+            )
 
             def node_set(predicate) -> list[int]:
-                return [nid for (i, j, k), nid in nodes.items()
-                        if predicate(length * i / nx, height * j / ny, depth * k / nz)]
+                return [nid for nid, (x, y, z) in node_coords.items() if predicate(x, y, z)]
 
             def face_nodes(face: str) -> list[int]:
                 tol = 1e-9 * max(length, height, depth, 1.0)
@@ -5070,12 +5196,6 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
                 if face in {"zmax", "z_max", "back"}:
                     return node_set(lambda x, y, z: abs(z - depth) < tol)
                 return []
-
-    def _ccx_elem_line(tup: Tuple[int, ...]) -> str:
-        if len(tup) <= 16:
-            return ",".join(map(str, tup)) + "\n"
-        # CalculiX max 16 entries per line -> split continuation cleanly
-        return ",".join(map(str, tup[:16])) + ",\n" + ",".join(map(str, tup[16:])) + "\n"
 
     mat_cards, mat_meta = _build_calculix_material_cards(
         data,
@@ -5358,14 +5478,24 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
                 force_n = float(data.get("force_n") or 0.0)
                 top_ids = face_nodes("top")
                 if p_mpa != 0.0 and top_ids:
-                    total_force_n = p_mpa * 1e6 * (length * depth)
-                    f.write(f"*NSET,NSET=LOAD_TOP\n{_ccx_id_lines(top_ids)}")
-                    per_node = -total_force_n / len(top_ids)
-                    load_cards.append(f"*CLOAD\nLOAD_TOP,2,{per_node:.15g}\n")
+                    if (not used_gmsh_cad) and (not used_twobody_contact) and top_layer_elem_ids:
+                        p_pa = p_mpa * 1e6
+                        f.write(f"*ELSET,ELSET=TOP_LOAD_ELEMS\n{_ccx_id_lines(top_layer_elem_ids)}")
+                        load_cards.append(f"*DLOAD\nTOP_LOAD_ELEMS,P5,{p_pa:.15g}\n")
+                    else:
+                        total_force_n = p_mpa * 1e6 * (length * depth)
+                        f.write(f"*NSET,NSET=LOAD_TOP\n{_ccx_id_lines(top_ids)}")
+                        per_node = -total_force_n / len(top_ids)
+                        load_cards.append(f"*CLOAD\nLOAD_TOP,2,{per_node:.15g}\n")
                 elif force_n != 0.0 and top_ids:
-                    f.write(f"*NSET,NSET=LOAD_TOP\n{_ccx_id_lines(top_ids)}")
-                    per_node = -force_n / len(top_ids)
-                    load_cards.append(f"*CLOAD\nLOAD_TOP,2,{per_node:.15g}\n")
+                    if (not used_gmsh_cad) and (not used_twobody_contact) and top_layer_elem_ids:
+                        p_pa = force_n / max(length * depth, 1e-12)
+                        f.write(f"*ELSET,ELSET=TOP_LOAD_ELEMS\n{_ccx_id_lines(top_layer_elem_ids)}")
+                        load_cards.append(f"*DLOAD\nTOP_LOAD_ELEMS,P5,{p_pa:.15g}\n")
+                    else:
+                        f.write(f"*NSET,NSET=LOAD_TOP\n{_ccx_id_lines(top_ids)}")
+                        per_node = -force_n / len(top_ids)
+                        load_cards.append(f"*CLOAD\nLOAD_TOP,2,{per_node:.15g}\n")
                 elif is_buckling:
                     raise ValueError(
                         "Structural buckling requires an explicit compressive load (`force_n`, `pressure_load_mpa`, `loads`, or a viewport Load pin)."
