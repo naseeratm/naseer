@@ -552,4 +552,55 @@ describe('Unified EN/AR Parity, Modal RBAC & Dark Scrollbar Invariants', () => {
     assert.match(cssSource, /scrollbar-width:\s*thin/, 'src/index.css must configure thin dark scrollbars');
     assert.match(cssSource, /::-webkit-scrollbar/, 'src/index.css must style WebKit scrollbars for dark theme');
   });
+
+  it('keeps HPC cluster verification bilingual, labels optional preCICE adapters honestly, and prevents select label clipping', () => {
+    const serverSource = readRepoFile('server.ts');
+    assert.match(
+      serverSource,
+      /messageAr:\s*['"`]/,
+      'server.ts must return separate messageAr alongside English message on verification endpoints',
+    );
+    assert.match(
+      serverSource,
+      /workersOnline/,
+      'server.ts must return structured workersOnline field on /api/license/test',
+    );
+    assert.match(
+      serverSource,
+      /solverSummary/,
+      'server.ts must return structured solverSummary field on /api/license/test',
+    );
+    const verifySliceStart = serverSource.indexOf("app.post('/api/cloud/test-connection'");
+    const verifySliceEnd = serverSource.indexOf('// Proxy API to FastAPI', verifySliceStart);
+    const verifyBlock = serverSource.slice(verifySliceStart, verifySliceEnd > verifySliceStart ? verifySliceEnd : undefined);
+    assert.ok(verifySliceStart > 0 && verifyBlock.length > 100, 'server.ts must define cloud/license verification routes');
+    assert.doesNotMatch(
+      verifyBlock,
+      /message:\s*(?:`[^`]*[\u0600-\u06FF]|'[^']*[\u0600-\u06FF])/,
+      'server.ts cloud/license verification English message fields must not contain hardcoded Arabic text',
+    );
+
+    const cloudModalSource = readRepoFile('src/components/CloudServerSettingsModal.tsx');
+    assert.match(
+      cloudModalSource,
+      /OPTIONAL_ADAPTER_KEYS/,
+      'CloudServerSettingsModal must distinguish optional preCICE/FSI add-on adapters',
+    );
+    assert.match(
+      cloudModalSource,
+      /OPTIONAL \(NOT INSTALLED\)/,
+      'CloudServerSettingsModal must label unavailable optional adapters as OPTIONAL (NOT INSTALLED)',
+    );
+    assert.match(
+      cloudModalSource,
+      /4 Workers \(Sweeps & GCI\)/,
+      'CloudServerSettingsModal must use concise 4 Workers (Sweeps & GCI) option label',
+    );
+    assert.match(
+      cloudModalSource,
+      /dir=\{isAr \? 'rtl' : 'ltr'\}/,
+      'CloudServerSettingsModal must set explicit RTL/LTR direction on verification banners',
+    );
+  });
 });
+

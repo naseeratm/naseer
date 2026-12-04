@@ -1429,22 +1429,26 @@ _OPENFOAM_BINARIES = {
 
 
 def _extract_clean_version_line(binary: str, resolved: str, combined: str) -> Optional[str]:
-    """Extract a clean, real solver version string without Usage banners or ASCII separator lines."""
+    """Extract a clean, concise solver version string without Usage banners, timestamps, or URLs."""
     raw_lines = [ln.strip() for ln in combined.splitlines() if ln.strip()]
     non_sep_lines = [ln for ln in raw_lines if not re.fullmatch(r"[=\-*_#~.\s]+", ln)]
+    bin_lower = binary.lower()
     is_openfoam = (
         binary in _OPENFOAM_BINARIES
         or binary.endswith("Foam")
+        or "openfoam" in bin_lower
         or "openfoam" in resolved.lower()
         or "openfoam" in combined.lower()
     )
 
     if is_openfoam:
-        # 1. Explicit OpenFOAM version line from stdout/stderr (e.g. "Using: OpenFOAM-v2406 ...")
+        # 1. Explicit OpenFOAM version line from stdout/stderr (e.g. "Using: OpenFOAM-2406 (2406) - visit www.openfoam.com")
         for ln in non_sep_lines:
             m = re.search(r"OpenFOAM[-\s]*(v?\d[\w.\-]*)", ln, flags=re.I)
             if m:
                 ver_tok = m.group(1).strip()
+                if re.fullmatch(r"\d{4}", ver_tok):
+                    ver_tok = f"v{ver_tok}"
                 return f"OpenFOAM {ver_tok}"[:140]
         # 2. Standalone v2xxx version token (e.g. v2406, v2312)
         for ln in non_sep_lines:
@@ -1456,13 +1460,43 @@ def _extract_clean_version_line(binary: str, resolved: str, combined: str) -> Op
         # 3. Environment variable WM_PROJECT_VERSION (set by OpenFOAM bashrc / Dockerfile.worker)
         env_ver = (os.environ.get("WM_PROJECT_VERSION") or "").strip()
         if env_ver:
+            if re.fullmatch(r"\d{4}", env_ver):
+                env_ver = f"v{env_ver}"
             return f"OpenFOAM {env_ver}"[:140]
         # 4. OpenFOAM installation path (e.g. /usr/lib/openfoam/openfoam2406/...)
         path_m = re.search(r"openfoam[-_]?(\d{4})", resolved, flags=re.I)
         if path_m:
             return f"OpenFOAM v{path_m.group(1)}"[:140]
 
-    # For ElmerGrid and other CLI tools: skip decorative separator lines (e.g. "==========")
+    # CalculiX (ccx / ccx_preCICE): "This is Version 2.17" -> "CalculiX 2.17"
+    if bin_lower.startswith("ccx") or "calculix" in bin_lower or "calculix" in combined.lower():
+        for ln in non_sep_lines:
+            m = re.search(r"(?:This\s+is\s+|CalculiX\s+)?Version\s+([0-9]+(?:\.[0-9]+)*)", ln, flags=re.I)
+            if m:
+                return f"CalculiX {m.group(1)}"
+
+    # ElmerSolver: "ELMER SOLVER (v 26.2) STARTED AT: 2026/12/04 ..." -> "v26.2"
+    if bin_lower in {"elmersolver", "elmer"} or "elmer solver" in combined.lower():
+        for ln in non_sep_lines:
+            m = re.search(r"ELMER\s+SOLVER\s*\(\s*v?\s*([0-9]+(?:\.[0-9]+)*)\s*\)", ln, flags=re.I)
+            if m:
+                return f"v{m.group(1)}"
+            m2 = re.search(r"\bv\s*([0-9]+(?:\.[0-9]+)+)\b", ln, flags=re.I)
+            if m2:
+                return f"v{m2.group(1)}"
+
+    # ElmerGrid: clean version if present ("Elmergrid version 9.0" -> "Elmergrid 9.0"), otherwise "installed"
+    if bin_lower in {"elmergrid", "elmer_grid"}:
+        for ln in non_sep_lines:
+            m = re.search(r"elmergrid\s+version\s+([0-9]+(?:\.[0-9]+)*)", ln, flags=re.I)
+            if m:
+                return f"Elmergrid {m.group(1)}"
+            m2 = re.search(r"\bversion\s+([0-9]+(?:\.[0-9]+)*)", ln, flags=re.I)
+            if m2:
+                return f"Elmergrid {m2.group(1)}"
+        return "installed"
+
+    # For other CLI tools (e.g. Gmsh): skip decorative separator lines (e.g. "==========")
     if not non_sep_lines:
         return None
     for ln in non_sep_lines:
@@ -1550,6 +1584,16 @@ def probe_worker_capabilities() -> Dict[str, Any]:
         }
     except Exception:
         caps["optuna"] = {"available": False, "path": None, "version": None}
+
+    for cap_key, cap_val in caps.items():
+        if isinstance(cap_val, dict) and cap_val.get("available") and isinstance(cap_val.get("version"), str):
+            cleaned = _extract_clean_version_line(
+                cap_key,
+                str(cap_val.get("path") or ""),
+                cap_val["version"],
+            )
+            if cleaned:
+                cap_val["version"] = cleaned
     return caps
 
 

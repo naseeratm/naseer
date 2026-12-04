@@ -638,7 +638,9 @@ app.post('/api/cloud/test-connection', async (req: Request, res: Response) => {
         success: true,
         latencyMs,
         backendUrl: testUrl,
-        message: `تم الاتصال بالخادم السحابي بنجاح (${latencyMs}ms)`,
+        activeCloudUrl: testUrl,
+        message: `Connected to compute gateway (${testUrl}) in ${latencyMs} ms.`,
+        messageAr: `تم الاتصال ببوابة الحوسبة (${testUrl}) بنجاح خلال ${latencyMs} ms.`,
         data,
       });
     }
@@ -646,14 +648,16 @@ app.post('/api/cloud/test-connection', async (req: Request, res: Response) => {
     return res.status(response.status).json({
       success: false,
       latencyMs,
-      error: `استجاب الخادم برمز خطأ HTTP ${response.status}`,
+      error: `Compute gateway responded with HTTP ${response.status}.`,
+      errorAr: `استجابت بوابة الحوسبة برمز خطأ HTTP ${response.status}.`,
     });
   } catch (err: any) {
     const latencyMs = Date.now() - startTime;
     return res.status(502).json({
       success: false,
       latencyMs,
-      error: `تعذر الوصول إلى الخادم السحابي الخارجي على (${testUrl}). تأكد من إدخال عنوان IP صحيح وتشغيل الخادم عليه.`,
+      error: `Unable to reach compute gateway at ${testUrl}. Verify the host address and confirm the service is running.`,
+      errorAr: `تعذر الوصول إلى بوابة الحوسبة على (${testUrl}). تأكد من عنوان الخادم وتشغيل الخدمة.`,
       detail: err?.message,
     });
   }
@@ -702,7 +706,8 @@ app.post('/api/cloud/config', async (req: Request, res: Response) => {
 
     return res.json({
       success: true,
-      message: 'تم حفظ إعدادات السحابة والترخيص بنجاح',
+      message: 'Cluster and license settings saved successfully.',
+      messageAr: 'تم حفظ إعدادات السحابة والترخيص بنجاح.',
       activeCloudUrl,
       config: activeLicenseConfig,
     });
@@ -732,7 +737,8 @@ app.post('/api/license/test', async (req: Request, res: Response) => {
     return res.status(400).json({
       success: false,
       reachable: false,
-      error: 'عنوان أو منفذ خادم الترخيص غير صالح أو محظور أمنياً',
+      error: 'Invalid or security-blocked license server host or port.',
+      errorAr: 'عنوان أو منفذ خادم الترخيص غير صالح أو محظور أمنياً.',
     });
   }
 
@@ -748,8 +754,11 @@ app.post('/api/license/test', async (req: Request, res: Response) => {
           host: cleanHost,
           port: testPort,
           licenseType,
+          activeCloudUrl,
+          latencyMs,
           status: 'api_error',
-          error: `استجاب خادم Docker على ${activeCloudUrl} برمز خطأ HTTP ${healthRes.status}.`,
+          error: `Compute gateway at ${activeCloudUrl} returned HTTP ${healthRes.status}.`,
+          errorAr: `استجابت بوابة الحوسبة على ${activeCloudUrl} برمز خطأ HTTP ${healthRes.status}.`,
         });
       }
       const healthData = await healthRes.json();
@@ -767,14 +776,20 @@ app.post('/api/license/test', async (req: Request, res: Response) => {
         port: testPort,
         licenseType,
         latencyMs,
+        activeCloudUrl,
+        solverSummary,
         status: workersOnline > 0 ? 'docker_worker_ready' : 'api_online_no_worker',
         solvers,
         redis: healthData?.redis,
         workersOnline,
         message:
           workersOnline > 0
-            ? `تم التحقق الفعلي من حاوية Docker (${activeCloudUrl}) خلال ${latencyMs}ms. عمال Celery النشطون: ${workersOnline}. المحركات: ${solverSummary || 'تحقق من حاوية worker'}.`
-            : `خادم FastAPI يعمل على ${activeCloudUrl} (${latencyMs}ms)، لكن لم يُرصد عامل Celery نشط (workers_online=${workersOnline}). تأكد من تشغيل خدمة worker و redis في docker-compose.`,
+            ? `Verified live compute gateway (${activeCloudUrl}) in ${latencyMs} ms. Active Celery workers: ${workersOnline}. Solvers: ${solverSummary || 'check worker container'}.`
+            : `Compute API is online at ${activeCloudUrl} (${latencyMs} ms), but no active Celery workers were detected (workers_online=${workersOnline}). Ensure worker and redis services are running.`,
+        messageAr:
+          workersOnline > 0
+            ? `تم التحقق الفعلي من بوابة الحوسبة (${activeCloudUrl}) خلال ${latencyMs} ms. عمال Celery النشطون: ${workersOnline}. المحركات: ${solverSummary || 'تحقق من حاوية العامل'}.`
+            : `خادم الحوسبة يعمل على ${activeCloudUrl} (${latencyMs} ms)، لكن لم يُرصد عامل Celery نشط (workers_online=${workersOnline}). تأكد من تشغيل خدمتي worker و redis.`,
       });
     } catch (err: any) {
       return res.status(502).json({
@@ -783,8 +798,10 @@ app.post('/api/license/test', async (req: Request, res: Response) => {
         host: cleanHost,
         port: testPort,
         licenseType,
+        activeCloudUrl,
         status: 'docker_unreachable',
-        error: `تعذر الوصول إلى خادم محركات Docker على ${activeCloudUrl}: ${err?.message || String(err)}. تأكد من تشغيل docker compose up.`,
+        error: `Unable to reach compute gateway at ${activeCloudUrl}: ${err?.message || String(err)}. Ensure cluster worker services are running.`,
+        errorAr: `تعذر الوصول إلى بوابة الحوسبة على ${activeCloudUrl}: ${err?.message || String(err)}. تأكد من تشغيل خدمات العنقود.`,
       });
     }
   }
@@ -812,7 +829,8 @@ app.post('/api/license/test', async (req: Request, res: Response) => {
       host: cleanHost,
       port: testPort,
       latencyMs: latency,
-      message: `تم الوصول لخادم الترخيص الشبكي على المنفذ ${testPort} بنجاح (${latency}ms).`,
+      message: `Reached network license server on port ${testPort} (${latency} ms).`,
+      messageAr: `تم الوصول إلى خادم الترخيص الشبكي على المنفذ ${testPort} بنجاح (${latency} ms).`,
     });
   });
 
@@ -825,7 +843,8 @@ app.post('/api/license/test', async (req: Request, res: Response) => {
       reachable: false,
       host: cleanHost,
       port: testPort,
-      error: `انتهت مهلة الاتصال (Timeout) بخادم الترخيص ${cleanHost}:${testPort}. تأكد من اتصال الشبكة وفتح المنفذ.`,
+      error: `Connection timed out reaching license server ${cleanHost}:${testPort}. Verify network reachability and open port.`,
+      errorAr: `انتهت مهلة الاتصال (Timeout) بخادم الترخيص ${cleanHost}:${testPort}. تأكد من اتصال الشبكة وفتح المنفذ.`,
     });
   });
 
@@ -838,7 +857,8 @@ app.post('/api/license/test', async (req: Request, res: Response) => {
       reachable: false,
       host: cleanHost,
       port: testPort,
-      error: `تعذر الاتصال بخادم الترخيص: ${err.message}`,
+      error: `Unable to connect to license server: ${err.message}`,
+      errorAr: `تعذر الاتصال بخادم الترخيص: ${err.message}`,
     });
   });
 
@@ -851,7 +871,8 @@ app.post('/api/license/test', async (req: Request, res: Response) => {
       return res.json({
         success: false,
         reachable: false,
-        error: `خطأ أثناء إنشاء مقبس الاتصال: ${err.message}`,
+        error: `Failed to open connection socket: ${err.message}`,
+        errorAr: `خطأ أثناء إنشاء مقبس الاتصال: ${err.message}`,
       });
     }
   }

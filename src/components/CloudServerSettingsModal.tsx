@@ -55,6 +55,13 @@ interface ClusterStatusTelemetry {
   solvers?: Record<string, any>;
 }
 
+const OPTIONAL_ADAPTER_KEYS = new Set([
+  'precice_lib',
+  'calculix_precice',
+  'openfoam_precice_adapter',
+  'fsi_2way_ready',
+]);
+
 export function CloudServerSettingsModal({
   isOpen,
   onClose,
@@ -72,15 +79,21 @@ export function CloudServerSettingsModal({
     success: boolean;
     latencyMs?: number;
     message: string;
+    messageAr?: string;
     details?: any;
   } | null>(null);
 
   const [isTestingLicense, setIsTestingLicense] = useState(false);
   const [licenseTestResult, setLicenseTestResult] = useState<{
     success: boolean;
-    message: string;
+    message?: string;
+    messageAr?: string;
     latencyMs?: number;
+    workersOnline?: number;
+    activeCloudUrl?: string;
+    solverSummary?: string;
     error?: string;
+    errorAr?: string;
     fallbackAvailable?: boolean;
   } | null>(null);
 
@@ -169,11 +182,8 @@ export function CloudServerSettingsModal({
         setCloudTestResult({
           success: true,
           latencyMs,
-          message:
-            data.message ||
-            (isAr
-              ? `تم التحقق من اتصال خادم المحاكاة بنجاح (${latencyMs}ms)`
-              : `Compute gateway connection verified (${latencyMs}ms)`),
+          message: data.message || `Compute gateway connection verified (${latencyMs} ms).`,
+          messageAr: data.messageAr || `تم التحقق من اتصال بوابة الحوسبة بنجاح (${latencyMs} ms).`,
           details: healthDetails,
         });
         setSystemMetrics((prev) =>
@@ -191,20 +201,16 @@ export function CloudServerSettingsModal({
         setCloudTestResult({
           success: false,
           latencyMs,
-          message:
-            data.error ||
-            (isAr
-              ? `فشل الاتصال بخادم المحاكاة (HTTP ${res.status})`
-              : `Compute gateway connection failed (HTTP ${res.status})`),
+          message: data.error || `Compute gateway connection failed (HTTP ${res.status}).`,
+          messageAr: data.errorAr || `فشل الاتصال ببوابة الحوسبة (HTTP ${res.status}).`,
         });
         setFormData((prev) => ({ ...prev, status: 'disconnected' }));
       }
     } catch (err: any) {
       setCloudTestResult({
         success: false,
-        message: isAr
-          ? `خطأ في الاتصال بالشبكة: ${err?.message || 'تعذر الوصول للرابط'}`
-          : `Network connection error: ${err?.message || 'Unable to reach endpoint'}`,
+        message: `Network connection error: ${err?.message || 'Unable to reach endpoint'}`,
+        messageAr: `خطأ في الاتصال بالشبكة: ${err?.message || 'تعذر الوصول للرابط'}`,
       });
       setFormData((prev) => ({ ...prev, status: 'disconnected' }));
     } finally {
@@ -226,6 +232,7 @@ export function CloudServerSettingsModal({
           host: formData.licenseServerHost,
           port: formData.licenseFlexNetPort,
           licenseType: formData.licenseType,
+          locale,
         }),
       });
       if (res.status === 404) {
@@ -233,26 +240,40 @@ export function CloudServerSettingsModal({
         const healthRes = await fetch('/api/health', { headers: withEnterpriseAuthHeaders() });
         const healthData = await healthRes.json().catch(() => ({}));
         const latencyMs = Date.now() - startMs;
+        const workersOnline = Number(healthData?.workers_online ?? 0);
+        const solvers = healthData?.solvers || {};
+        const solverSummary = Object.entries(solvers)
+          .filter(([, info]: [string, any]) => info?.available)
+          .map(([name, info]: [string, any]) => `${name}${info?.version ? ` (${info.version})` : ''}`)
+          .join(', ');
         setLicenseTestResult({
           success: healthRes.ok,
           latencyMs,
+          workersOnline,
+          activeCloudUrl: formData.backendUrl || window.location.origin,
+          solverSummary,
           message: healthRes.ok
-            ? isAr
-              ? `تم التحقق من جاهزية محركات الحوسبة عبر FastAPI (${latencyMs}ms · workers=${healthData?.workers_online ?? 0}).`
-              : `Solver worker readiness verified (${latencyMs}ms · workers=${healthData?.workers_online ?? 0}).`
-            : isAr
-              ? `تعذر التحقق من جاهزية محركات الحوسبة (HTTP ${healthRes.status}).`
-              : `Unable to verify solver readiness (HTTP ${healthRes.status}).`,
+            ? `Verified live compute gateway in ${latencyMs} ms. Active Celery workers: ${workersOnline}.${solverSummary ? ` Solvers: ${solverSummary}.` : ''}`
+            : `Unable to verify solver readiness (HTTP ${healthRes.status}).`,
+          messageAr: healthRes.ok
+            ? `تم التحقق من جاهزية محركات الحوسبة خلال ${latencyMs} ms. عمال Celery النشطون: ${workersOnline}.${solverSummary ? ` المحركات: ${solverSummary}.` : ''}`
+            : `تعذر التحقق من جاهزية محركات الحوسبة (HTTP ${healthRes.status}).`,
         });
         return;
       }
-      const data = await res.json().catch(() => ({ success: false, message: `HTTP ${res.status}` }));
+      const data = await res.json().catch(() => ({
+        success: false,
+        message: `HTTP ${res.status}`,
+        messageAr: `رمز خطأ HTTP ${res.status}`,
+      }));
       setLicenseTestResult(data);
     } catch (err: any) {
       setLicenseTestResult({
         success: false,
-        message: isAr ? 'فشل إرسال طلب الفحص لخادم المحركات' : 'Failed to send diagnostics probe to solver gateway',
+        message: 'Failed to send diagnostics probe to solver gateway.',
+        messageAr: 'فشل إرسال طلب الفحص إلى بوابة المحركات.',
         error: err?.message,
+        errorAr: err?.message,
       });
     } finally {
       setIsTestingLicense(false);
@@ -484,6 +505,22 @@ curl http://127.0.0.1:8000/api/cluster/status`;
                 <div className="flex flex-wrap items-center gap-3 text-slate-300">
                   {Object.entries(solverFlags).map(([name, info]) => {
                     const ready = typeof info === 'object' && info !== null ? Boolean(info.available) : Boolean(info);
+                    const isOptionalAddon = OPTIONAL_ADAPTER_KEYS.has(name);
+                    if (!ready && isOptionalAddon) {
+                      return (
+                        <span
+                          key={name}
+                          title={
+                            isAr
+                              ? 'إضافة اختيارية للاقتران ثنائي الاتجاه preCICE v3 FSI — ثبّت صورة preCICE لتفعيلها'
+                              : 'Optional preCICE v3 2-Way FSI add-on — install via preCICE image to enable'
+                          }
+                          className="text-amber-300/80"
+                        >
+                          {name.toUpperCase()}: {isAr ? 'اختياري (غير مثبّت)' : 'OPTIONAL (NOT INSTALLED)'}
+                        </span>
+                      );
+                    }
                     return (
                       <span
                         key={name}
@@ -575,6 +612,7 @@ curl http://127.0.0.1:8000/api/cluster/status`;
             {/* Cloud Test Result Box */}
             {cloudTestResult && (
               <div
+                dir={isAr ? 'rtl' : 'ltr'}
                 className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
                   cloudTestResult.success
                     ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-300'
@@ -587,12 +625,16 @@ curl http://127.0.0.1:8000/api/cluster/status`;
                   <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                 )}
                 <div className="flex-1">
-                  <div className="font-bold">{cloudTestResult.message}</div>
+                  <div className="font-bold">
+                    {isAr
+                      ? cloudTestResult.messageAr || cloudTestResult.message
+                      : cloudTestResult.message}
+                  </div>
                   {cloudTestResult.latencyMs !== undefined && (
                     <div className="text-[11px] font-mono mt-0.5 opacity-80">
                       {isAr
-                        ? `زمن الاستجابة الحقيقي (Latency): ${cloudTestResult.latencyMs}ms`
-                        : `Measured Round-Trip Latency: ${cloudTestResult.latencyMs}ms`}
+                        ? `زمن الاستجابة الحقيقي (Latency): ${cloudTestResult.latencyMs} ms`
+                        : `Measured Round-Trip Latency: ${cloudTestResult.latencyMs} ms`}
                     </div>
                   )}
                 </div>
@@ -633,7 +675,7 @@ curl http://127.0.0.1:8000/api/cluster/status`;
                     {isAr ? '2 Workers (مهمتان بالتوازي)' : '2 Workers (Parallel Pair)'}
                   </option>
                   <option value={4}>
-                    {isAr ? '4 Workers (موصى به للمسح البارامتري و GCI)' : '4 Workers (Recommended for Sweeps & GCI)'}
+                    {isAr ? '4 عمال (موصى به للمسح و GCI)' : '4 Workers (Sweeps & GCI)'}
                   </option>
                   <option value={8}>
                     {isAr ? '8 Workers (خادم سحابي متقدم)' : '8 Workers (High-Throughput Node)'}
@@ -757,6 +799,7 @@ curl http://127.0.0.1:8000/api/cluster/status`}
 
             {licenseTestResult && (
               <div
+                dir={isAr ? 'rtl' : 'ltr'}
                 className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
                   licenseTestResult.success
                     ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-300'
@@ -769,12 +812,28 @@ curl http://127.0.0.1:8000/api/cluster/status`}
                   <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                 )}
                 <div className="flex-1">
-                  <div className="font-bold">{licenseTestResult.message}</div>
-                  {licenseTestResult.error && (
-                    <div className="text-[11px] font-mono mt-0.5 text-amber-400">
-                      {licenseTestResult.error}
-                    </div>
-                  )}
+                  <div className="font-bold">
+                    {licenseTestResult.success &&
+                    licenseTestResult.activeCloudUrl &&
+                    licenseTestResult.workersOnline !== undefined &&
+                    licenseTestResult.latencyMs !== undefined
+                      ? licenseTestResult.workersOnline > 0
+                        ? isAr
+                          ? `تم التحقق الفعلي من بوابة الحوسبة (${licenseTestResult.activeCloudUrl}) خلال ${licenseTestResult.latencyMs} ms. عمال Celery النشطون: ${licenseTestResult.workersOnline}. المحركات: ${licenseTestResult.solverSummary || 'تحقق من حاوية العامل'}.`
+                          : `Verified live compute gateway (${licenseTestResult.activeCloudUrl}) in ${licenseTestResult.latencyMs} ms. Active Celery workers: ${licenseTestResult.workersOnline}. Solvers: ${licenseTestResult.solverSummary || 'check worker container'}.`
+                        : isAr
+                          ? `خادم الحوسبة يعمل على ${licenseTestResult.activeCloudUrl} (${licenseTestResult.latencyMs} ms)، لكن لم يُرصد عامل Celery نشط (workers_online=${licenseTestResult.workersOnline}).`
+                          : `Compute API is online at ${licenseTestResult.activeCloudUrl} (${licenseTestResult.latencyMs} ms), but no active Celery workers were detected (workers_online=${licenseTestResult.workersOnline}).`
+                      : isAr
+                        ? licenseTestResult.messageAr || licenseTestResult.message || licenseTestResult.errorAr || licenseTestResult.error
+                        : licenseTestResult.message || licenseTestResult.error}
+                  </div>
+                  {(isAr ? licenseTestResult.errorAr || licenseTestResult.error : licenseTestResult.error) &&
+                    (isAr ? licenseTestResult.messageAr || licenseTestResult.message : licenseTestResult.message) && (
+                      <div className="text-[11px] font-mono mt-0.5 text-amber-400">
+                        {isAr ? licenseTestResult.errorAr || licenseTestResult.error : licenseTestResult.error}
+                      </div>
+                    )}
                 </div>
               </div>
             )}
