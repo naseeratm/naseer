@@ -121,6 +121,8 @@ class VVRegressionSuiteTests(unittest.TestCase):
         self.assertEqual(len(report["sha256_integrity_hash"]), 64)
 
         md = generate_vv_certificate_markdown(report)
+        self.assertIn("# NASEER CAE — International V&V Verification Certificate", md)
+        self.assertNotIn("Zero-Mock", md)
         self.assertIn("ASME-VV20-CFD-01", md)
         self.assertIn("SKIPPED_NO_BINARY", md)
         self.assertIn(report["sha256_integrity_hash"], md)
@@ -136,6 +138,22 @@ class VVRegressionSuiteTests(unittest.TestCase):
                                   (RAD/TIME)            (CYCLES/TIME)
       1   0.1680010E+06       0.4098793E+03         0.6523431E+02
       2   0.1052812E+07       0.1026066E+04         0.1633035E+03
+
+     P A R T I C I P A T I O N   F A C T O R S
+
+ MODE NO       X-COMPONENT       Y-COMPONENT       Z-COMPONENT
+      1   0.1234567E-01       0.9876543E+00         0.0000000E+00
+      2   0.2345678E-02       0.4567890E+00         0.0000000E+00
+
+     E F F E C T I V E   M O D A L   M A S S
+
+ MODE NO       X-COMPONENT       Y-COMPONENT       Z-COMPONENT
+      1   0.1000000E-02       0.5000000E+01         0.0000000E+00
+
+ displacements (vx,vy,vz) for set NALL and time  0.6523431E+02
+
+      1   0.0000000E+00       0.0000000E+00         0.0000000E+00
+      2   0.1200000E-01       0.3400000E-01         0.5600000E-01
 """
         with tempfile.TemporaryDirectory() as tmpdir:
             dat_path = Path(tmpdir) / "case.dat"

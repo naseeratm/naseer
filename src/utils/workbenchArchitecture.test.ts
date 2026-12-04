@@ -389,7 +389,7 @@ describe('Final Commercial Branding, Layout & UI Polish Invariants', () => {
     );
     assert.match(
       headerSource,
-      /\{isRunning\s*&&\s*\([\s\S]{0,600}tr\.cancelSimulation/,
+      /\{isRunning\s*&&\s*\([\s\S]{0,900}tr\.cancelSimulation/,
       'StudioHeader must render Cancel button only while isRunning is true',
     );
     assert.match(

@@ -1477,12 +1477,16 @@ def _extract_clean_version_line(binary: str, resolved: str, combined: str) -> Op
 
 
 def _probe_binary_version(binary: str, args: Sequence[str] = ("--version",)) -> Dict[str, Any]:
+    is_openfoam = binary in _OPENFOAM_BINARIES or binary.endswith("Foam")
+    env = _openfoam_env() if is_openfoam else None
     resolved = shutil.which(binary)
+    if not resolved and is_openfoam and env is not None:
+        resolved = shutil.which(binary, path=env.get("PATH"))
     if not resolved:
         return {"available": False, "path": None, "version": None}
     version_text = None
     try:
-        proc = subprocess.run([resolved, *args], text=True, capture_output=True, timeout=3, check=False)
+        proc = subprocess.run([resolved, *args], text=True, capture_output=True, timeout=3, check=False, env=env)
         combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
         lower_combined = combined.lower()
         raw = [ln.strip() for ln in combined.splitlines() if ln.strip()]
@@ -4389,25 +4393,52 @@ def _parse_calculix_modal_or_buckling(path: Path) -> list[dict[str, Any]]:
     is_buckle = "B U C K L I N G" in text
     if not (is_eigen or is_buckle):
         return modes
+
+    in_table = False
+    active_kind: Optional[str] = None
+    row_re = re.compile(
+        r"^\s*(\d+)\s+([-+]?\d+\.\d+(?:[eE][-+]?\d+)?)(?:\s+([-+]?\d+\.\d+(?:[eE][-+]?\d+)?))?(?:\s+([-+]?\d+\.\d+(?:[eE][-+]?\d+)?))?"
+    )
+
     for line in text.splitlines():
-        m = re.match(
-            r"^\s*(\d+)\s+([-+]?\d+\.\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d+\.\d+(?:[eE][-+]?\d+)?)(?:\s+([-+]?\d+\.\d+(?:[eE][-+]?\d+)?))?",
-            line,
-        )
+        stripped = line.strip()
+        upper = stripped.upper()
+
+        if not in_table:
+            if "E I G E N V A L U E" in upper or "EIGENVALUE OUTPUT" in upper:
+                in_table = True
+                active_kind = "eigen"
+            elif "B U C K L I N G" in upper or "BUCKLING FACTOR" in upper:
+                in_table = True
+                active_kind = "buckle"
+            continue
+
+        if not stripped:
+            continue
+
+        m = row_re.match(line)
         if m:
+            if active_kind == "eigen" and m.group(3) is None:
+                if modes:
+                    break
+                continue
             eigenvalue = float(m.group(2))
-            col3 = float(m.group(3))
+            col3 = float(m.group(3)) if m.group(3) is not None else eigenvalue
             entry: dict[str, Any] = {
                 "mode": int(m.group(1)),
                 "eigenvalue": eigenvalue,
                 "frequency_or_factor": col3,
             }
-            if is_eigen:
+            if active_kind == "eigen":
                 if m.group(4) is not None:
                     entry["frequency_hz"] = float(m.group(4))
                 elif eigenvalue > 0.0:
                     entry["frequency_hz"] = round(math.sqrt(eigenvalue) / (2.0 * math.pi), 6)
             modes.append(entry)
+            continue
+
+        if modes:
+            break
     return modes
 
 
@@ -4834,12 +4865,22 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
     geometry = data.get("geometry", data)
     dimensions = geometry.get("dimensions", geometry) if isinstance(geometry, Mapping) else {}
 
-    def positive(name: str, alias: str, default: float) -> float:
-        return float(dimensions.get(name, dimensions.get(alias, geometry.get(name, geometry.get(alias, default)))))
+    def positive(aliases: Sequence[str], default: float) -> float:
+        sources = (dimensions, geometry, data)
+        for key in aliases:
+            for src in sources:
+                if isinstance(src, Mapping) and key in src and src[key] is not None:
+                    try:
+                        val = float(src[key])
+                        if val > 0.0:
+                            return val
+                    except (TypeError, ValueError):
+                        continue
+        return default
 
-    length = positive("length_x", "length", positive("x", "width", 1.0))
-    height = positive("length_y", "height", 0.4)
-    depth = positive("length_z", "depth", 0.2)
+    length = positive(("length_x", "width_x", "length", "width", "x"), 1.0)
+    height = positive(("height_y", "length_y", "height", "y"), 0.4)
+    depth = positive(("depth_z", "length_z", "depth", "z"), 0.2)
     mesh = data.get("mesh", data.get("mesh_settings", {}))
     mesh_size = float(mesh.get("mesh_size", data.get("mesh_size", 0.1)) if isinstance(mesh, Mapping) else 0.1)
     element_order = 2 if str(data.get("element_order", "1")) == "2" else 1
@@ -6248,9 +6289,9 @@ End
                 timeout=180,
                 check=False,
             )
-            if mpi_proc.returncode == 0 and (list(case_dir.glob("*.vtu")) or list(case_dir.glob("*.pvtu"))):
+            if mpi_proc.returncode == 0 and (list(case_dir.rglob("*.vtu")) or list(case_dir.rglob("*.pvtu"))):
                 # Verify at least one standalone single-domain VTU or gracefully fall back to serial VTU output
-                full_vtu = [p for p in case_dir.glob("*.vtu") if not re.search(r"_\d{4}\.vtu$", p.name)]
+                full_vtu = [p for p in case_dir.rglob("*.vtu") if not re.search(r"_\d{4}\.vtu$", p.name)]
                 if full_vtu:
                     proc = mpi_proc
                     actual_cores = requested_cores
@@ -6269,9 +6310,9 @@ End
     if proc.returncode != 0:
         raise RuntimeError(f"ElmerSolver failed: {(proc.stderr or proc.stdout)[-3000:]}")
 
-    vtu_files = sorted(p for p in case_dir.glob("*.vtu") if not re.search(r"_\d{4}\.vtu$", p.name))
+    vtu_files = sorted(p for p in case_dir.rglob("*.vtu") if not re.search(r"_\d{4}\.vtu$", p.name))
     if not vtu_files:
-        vtu_files = sorted(case_dir.glob("*.vtu"))
+        vtu_files = sorted(case_dir.rglob("*.vtu"))
     vtk_payload: Any = []
     field_summary: Dict[str, Any] = {}
     elmer_integrals: Dict[str, Any] = {

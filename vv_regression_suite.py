@@ -595,7 +595,7 @@ def run_vv_benchmark(
                 "relative_error_percent": None,
                 "tolerance_percent": spec["tolerance_percent"],
                 "runtime_sec": 0.0,
-                "details": f"Required solver binary '{req_key}' is not installed/online on this node (Zero-Mock policy: no fabricated pass).",
+                "details": f"Required solver binary '{req_key}' is not installed/online on this node (Verified Live Solver Execution: no fabricated pass).",
                 "provenance": {},
             }
 
@@ -726,7 +726,7 @@ def generate_vv_certificate_json(report: Mapping[str, Any]) -> str:
 def generate_vv_certificate_markdown(report: Mapping[str, Any]) -> str:
     summary = report.get("summary", {})
     lines = [
-        "# NASEER Universal CAE Studio — International V&V Verification Certificate",
+        "# NASEER CAE — International V&V Verification Certificate",
         "",
         f"- **Standard Framework:** `{report.get('certificate_standard', 'ASME V&V 20 / NAFEMS / NASA TMR')}`",
         f"- **Generated (UTC):** `{report.get('generated_at_utc', '')}`",
@@ -750,9 +750,9 @@ def generate_vv_certificate_markdown(report: Mapping[str, Any]) -> str:
 
     lines.extend([
         "",
-        "## Engineering Notes & Zero-Mock Attestation",
+        "## Engineering Notes & Verified Live Solver Execution",
         "",
-        "1. Every `PASS` verdict above was computed directly from real physics solver binaries (`OpenFOAM`, `CalculiX ccx`, `ElmerFEM`) without mock fallback or pre-baked values.",
+        "1. Every `PASS` verdict above was computed directly from live physics solver binaries (`OpenFOAM`, `CalculiX ccx`, `ElmerFEM`) with no pre-baked or fabricated values.",
         "2. Any missing solver binary is reported explicitly as `SKIPPED_NO_BINARY`.",
         "",
         "### Detailed Diagnostics",
