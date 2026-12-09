@@ -20,6 +20,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -31,7 +32,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 
 def _ensure_app_on_sys_path() -> str:
@@ -428,6 +429,37 @@ def parse_openfoam_courant_history(log_text: str) -> Dict[str, Any]:
     }
 
 
+def _terminate_process_group(proc: "subprocess.Popen[str]", grace_sec: float = 5.0) -> None:
+    """Stop a solver and every child it spawned (mpirun ranks, ccx threads), not only the direct child."""
+    if proc.poll() is not None:
+        return
+    posix = os.name == "posix"
+    try:
+        if posix:
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            proc.terminate()
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=grace_sec)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        if posix:
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=grace_sec)
+    except subprocess.TimeoutExpired:
+        # Cleanup must not mask the exception that triggered it.
+        pass
+
+
 def _run_streaming_command(
     command: List[str],
     *,
@@ -451,6 +483,7 @@ def _run_streaming_command(
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
+        start_new_session=(os.name == "posix"),
     )
     lines: List[str] = []
     live_residuals: Dict[str, Dict[str, List[float]]] = {}
@@ -470,8 +503,7 @@ def _run_streaming_command(
         assert proc.stdout is not None
         for raw_line in proc.stdout:
             if time.monotonic() > deadline:
-                proc.kill()
-                proc.wait(timeout=5)
+                _terminate_process_group(proc)
                 raise subprocess.TimeoutExpired(command, timeout, output="".join(lines[-200:]))
             line = raw_line.rstrip("\r\n")
             lines.append(line)
@@ -586,10 +618,8 @@ def _run_streaming_command(
                 pass
 
         returncode = proc.wait(timeout=max(5, int(deadline - time.monotonic())))
-    except Exception:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=5)
+    except BaseException:
+        _terminate_process_group(proc)
         raise
     finally:
         if proc.stdout is not None:
@@ -2377,7 +2407,7 @@ def preview_cad_geometry(data: Mapping[str, Any]) -> PhysicsResult:
         raise RuntimeError("Gmsh Python library is required to tessellate B-Rep STEP/IGES CAD files.") from exc
 
     if ext in {".step", ".stp", ".iges", ".igs", ".brep"}:
-        _ensure_app_root_on_sys_path()
+        _ensure_app_on_sys_path()
         from backend.cad_occ import inspect_cad_assembly
 
         inspected = inspect_cad_assembly(
@@ -2538,6 +2568,10 @@ def preview_cad_geometry(data: Mapping[str, Any]) -> PhysicsResult:
         gmsh.finalize()
 
 
+# Gmsh `merge` also executes script formats (.geo, .pro, .opt), so only geometry/mesh formats are accepted.
+_GMSH_ALLOWED_GEOMETRY_EXTENSIONS = frozenset({".step", ".stp", ".iges", ".igs", ".brep", ".stl", ".msh", ".inp"})
+
+
 def call_gmsh_mesher(data: Mapping[str, Any]) -> PhysicsResult:
     """Real 2D/3D Gmsh meshing for parametric boxes or imported .STL/.STEP files with element order & inflation layers."""
     raw_bytes, cad_filename = _extract_upload_path_content(data)
@@ -2583,10 +2617,15 @@ def call_gmsh_mesher(data: Mapping[str, Any]) -> PhysicsResult:
 
         if raw_bytes and cad_filename:
             ext = Path(cad_filename).suffix.lower()
+            if ext not in _GMSH_ALLOWED_GEOMETRY_EXTENSIONS:
+                raise ValueError(
+                    f"Unsupported CAD/mesh extension '{ext or '(none)'}' for Gmsh; allowed: "
+                    f"{', '.join(sorted(_GMSH_ALLOWED_GEOMETRY_EXTENSIONS))}. Gmsh script formats are rejected."
+                )
             cad_path = work_dir / f"input{ext}"
             cad_path.write_bytes(raw_bytes)
             if ext in {".step", ".stp", ".iges", ".igs", ".brep"}:
-                _ensure_app_root_on_sys_path()
+                _ensure_app_on_sys_path()
                 from backend.cad_occ import detect_cad_units
 
                 unit_override = data.get("cad_unit_override") or data.get("unit_override")
@@ -2710,7 +2749,16 @@ def call_gmsh_mesher(data: Mapping[str, Any]) -> PhysicsResult:
         surface_triangles: List[int] = []
         triangle_patches: List[int] = []
         patch_nodes: Dict[str, List[int]] = {}
+        patch_areas: Dict[str, float] = {}
         vol_tags: List[int] = []
+
+        def _triangle_area(ia: int, ib: int, ic: int) -> float:
+            """Area of a surface triangle from its three corner nodes (indices into the flat `coords` array)."""
+            ax, ay, az = coords[3 * ia], coords[3 * ia + 1], coords[3 * ia + 2]
+            ux, uy, uz = coords[3 * ib] - ax, coords[3 * ib + 1] - ay, coords[3 * ib + 2] - az
+            vx, vy, vz = coords[3 * ic] - ax, coords[3 * ic + 1] - ay, coords[3 * ic + 2] - az
+            cx, cy, cz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+            return 0.5 * math.sqrt(cx * cx + cy * cy + cz * cz)
 
         # Collect 2D surface triangles tagged by physical group for exact CAD patch picking & BC node mapping
         try:
@@ -2736,6 +2784,7 @@ def call_gmsh_mesher(data: Mapping[str, Any]) -> PhysicsResult:
                                     node_index_map[int(enodes[i + 2])],
                                 ])
                                 triangle_patches.append(p_idx)
+                                patch_areas[pg_name] = patch_areas.get(pg_name, 0.0) + _triangle_area(*surface_triangles[-3:])
                         elif etype == 9:
                             for i in range(0, len(enodes), 6):
                                 surface_triangles.extend([
@@ -2744,6 +2793,7 @@ def call_gmsh_mesher(data: Mapping[str, Any]) -> PhysicsResult:
                                     node_index_map[int(enodes[i + 2])],
                                 ])
                                 triangle_patches.append(p_idx)
+                                patch_areas[pg_name] = patch_areas.get(pg_name, 0.0) + _triangle_area(*surface_triangles[-3:])
         except Exception:
             pass
 
@@ -2810,6 +2860,7 @@ def call_gmsh_mesher(data: Mapping[str, Any]) -> PhysicsResult:
             "max_skewness": max_skew,
             "patches": detected_patches,
             "patch_nodes": patch_nodes,
+            "patch_areas": patch_areas,
             "quality_histogram": [
                 {"bin": "0.0-0.2", "count": bins[0]},
                 {"bin": "0.2-0.4", "count": bins[1]},
@@ -2836,13 +2887,12 @@ def call_gmsh_mesher(data: Mapping[str, Any]) -> PhysicsResult:
 def _compute_effective_fluid_props(data: Mapping[str, Any]) -> Dict[str, float]:
     """Compute fluid or effective nanofluid properties deterministically."""
     fp = data.get("fluid_properties") if isinstance(data.get("fluid_properties"), Mapping) else {}
-    mat = data.get("material_properties") if isinstance(data.get("material_properties"), Mapping) else (
-        data.get("material") if isinstance(data.get("material"), Mapping) else {}
-    )
-    rho_f = float(fp.get("density") or mat.get("density") or data.get("density") or 998.2)
-    mu_f = float(fp.get("dynamic_viscosity") or mat.get("viscosity") or data.get("dynamic_viscosity") or 0.001003)
-    k_f = float(fp.get("thermal_conductivity") or mat.get("thermal_conductivity_k") or data.get("thermal_conductivity_k") or 0.6)
-    cp_f = float(fp.get("specific_heat") or mat.get("specific_heat") or data.get("specific_heat") or 4182.0)
+    # `material_properties` / `material` describe the solid (API defaults: steel rho=7850, k=400, cp=460) and are
+    # never a source of fluid properties, even for internal callers that bypass SimulationRequest validation.
+    rho_f = float(fp.get("density") or data.get("density") or 998.2)
+    mu_f = float(fp.get("dynamic_viscosity") or data.get("dynamic_viscosity") or 0.001003)
+    k_f = float(fp.get("thermal_conductivity") or data.get("thermal_conductivity_k") or 0.6)
+    cp_f = float(fp.get("specific_heat") or data.get("specific_heat") or 4182.0)
     beta = float(fp.get("thermal_expansion") or 2.1e-4)
 
     phi = float(fp.get("nanofluid_vol_fraction") or data.get("nanofluid_vol_fraction") or 0.0)
@@ -3157,6 +3207,120 @@ def _write_openfoam_mrf_setup(
     }
 
 
+_OPENFOAM_ARCHIVE_MAX_UNCOMPRESSED_BYTES = 1 << 30
+_OPENFOAM_ARCHIVE_MAX_MEMBERS = 20000
+_OPENFOAM_ARCHIVE_FORBIDDEN_SUFFIXES = (".so", ".dll", ".dylib", ".o", ".a", ".exe", ".sh")
+_OPENFOAM_UNSAFE_DICT_PATTERNS = (
+    ("#codeStream", re.compile(r"#\s*codeStream")),
+    ("#calc", re.compile(r"#\s*calc\b")),
+    ("coded* boundary/function type", re.compile(r"\b(?:type\s+coded\w*|codedFixedValue|codedMixed|coded\s*;)")),
+)
+_OPENFOAM_LIBS_ENTRY = re.compile(r"\blibs\s*(?:\(([^)]*)\)|(\"[^\"]*\"))", re.S)
+# `#include` / `#includeIfPresent` are the only include directives allowed, and only for a plain local file name.
+# `#includeEtc` / `#includeFunc` (and any other #include* variant) read from the installation / function-object tree.
+_OPENFOAM_INCLUDE_DIRECTIVE = re.compile(r"#\s*include(\w*)[ \t]*([^\r\n]*)")
+_OPENFOAM_ALLOWED_INCLUDE_VARIANTS = ("", "IfPresent")
+_OPENFOAM_SCAN_CHUNK_BYTES = 8 * 1024 * 1024
+_OPENFOAM_SCAN_OVERLAP_BYTES = 64 * 1024
+_ZIP_UNIX_FILE_TYPE_MASK = 0o170000
+_ZIP_UNIX_SYMLINK = 0o120000
+_SECRET_ENV_NAME = re.compile(
+    r"(SECRET|PASSWORD|PASSCODE|TOKEN|API_?KEY|ACCESS_?KEY|CREDENTIAL|DATABASE_URL|BROKER_URL|RESULT_BACKEND|REDIS_URL)",
+    re.I,
+)
+
+
+def _scrub_secret_env(env: Mapping[str, str]) -> Dict[str, str]:
+    """Drop credentials from the environment handed to a process that runs user-supplied case content."""
+    return {key: value for key, value in env.items() if not _SECRET_ENV_NAME.search(key)}
+
+
+def _validate_openfoam_archive_members(
+    zf: zipfile.ZipFile,
+    *,
+    max_bytes: int = _OPENFOAM_ARCHIVE_MAX_UNCOMPRESSED_BYTES,
+    max_members: int = _OPENFOAM_ARCHIVE_MAX_MEMBERS,
+) -> None:
+    """Reject zip bombs, symlinks and shipped binaries/compile trees before anything is extracted."""
+    infos = zf.infolist()
+    if len(infos) > max_members:
+        raise ValueError(f"OpenFOAM archive has {len(infos)} entries (limit {max_members}).")
+    total = 0
+    for info in infos:
+        total += info.file_size
+        if total > max_bytes:
+            raise ValueError(f"OpenFOAM archive expands beyond {max_bytes} bytes.")
+        if (info.external_attr >> 16) & _ZIP_UNIX_FILE_TYPE_MASK == _ZIP_UNIX_SYMLINK:
+            raise ValueError(f"OpenFOAM archive contains a symbolic link member '{info.filename}'.")
+        name = info.filename.replace("\\", "/")
+        if name.lower().endswith(_OPENFOAM_ARCHIVE_FORBIDDEN_SUFFIXES):
+            raise ValueError(f"OpenFOAM archive contains forbidden executable/library member '{info.filename}'.")
+        if "Make/" in name or name.endswith("/Make") or name.endswith("wmake"):
+            raise ValueError(f"OpenFOAM archive contains a compile directory/member '{info.filename}'.")
+
+
+def _iter_openfoam_text_chunks(path: Path) -> Iterator[str]:
+    """Yield overlapping text windows so a file of any size is scanned in full (padding cannot hide a directive)."""
+    carry = b""
+    with path.open("rb") as stream:
+        while True:
+            block = stream.read(_OPENFOAM_SCAN_CHUNK_BYTES)
+            if not block:
+                return
+            window = carry + block
+            yield window.decode("utf-8", errors="replace")
+            carry = window[-_OPENFOAM_SCAN_OVERLAP_BYTES:]
+
+
+def _openfoam_include_target(remainder: str) -> str:
+    """File name argument of an #include directive: `"name"` or a bare token."""
+    remainder = remainder.strip()
+    if remainder.startswith('"'):
+        end = remainder.find('"', 1)
+        return remainder[1:end] if end > 0 else ""
+    return remainder.split(None, 1)[0].rstrip(";") if remainder else ""
+
+
+def _scan_openfoam_case_for_unsafe_content(case_dir: Path) -> None:
+    """Reject dictionaries that make OpenFOAM compile, load or include attacker-chosen code/files."""
+    for path in case_dir.rglob("*"):
+        if path.is_symlink():
+            raise ValueError(f"OpenFOAM archive file '{path.relative_to(case_dir).as_posix()}' is a symbolic link.")
+        if not path.is_file():
+            continue
+        rel = path.relative_to(case_dir)
+        if rel.parts and rel.parts[0] not in ("system", "constant", "0") and not re.fullmatch(r"[0-9.eE+-]+", rel.parts[0]):
+            continue
+        for text in _iter_openfoam_text_chunks(path):
+            for label, pattern in _OPENFOAM_UNSAFE_DICT_PATTERNS:
+                if pattern.search(text):
+                    raise ValueError(
+                        f"OpenFOAM archive file '{rel.as_posix()}' uses '{label}', which executes code and is not allowed."
+                    )
+            for match in _OPENFOAM_LIBS_ENTRY.finditer(text):
+                blob = match.group(1) if match.group(1) is not None else match.group(2)
+                for quoted, bare in re.findall(r"\"([^\"]*)\"|(\S+)", blob):
+                    token = quoted or bare
+                    if "/" in token or "\\" in token or "$" in token:
+                        raise ValueError(
+                            f"OpenFOAM archive file '{rel.as_posix()}' loads library '{token}' by path/variable; "
+                            "only bare installed library names are allowed."
+                        )
+            for match in _OPENFOAM_INCLUDE_DIRECTIVE.finditer(text):
+                variant, remainder = match.group(1), match.group(2)
+                if variant not in _OPENFOAM_ALLOWED_INCLUDE_VARIANTS:
+                    raise ValueError(
+                        f"OpenFOAM archive file '{rel.as_posix()}' uses '#include{variant}', "
+                        "which reads files outside the case and is not allowed."
+                    )
+                target = _openfoam_include_target(remainder)
+                if not target or any(token in target for token in ("/", "\\", "..", "$")):
+                    raise ValueError(
+                        f"OpenFOAM archive file '{rel.as_posix()}' includes '{target or remainder.strip()}'; "
+                        "only plain file names in the same directory are allowed."
+                    )
+
+
 def _run_openfoam_archive(archive_b64: str, data: Mapping[str, Any]) -> PhysicsResult:
     """Extract and execute an uploaded OpenFOAM case archive directly inside Docker worker."""
     clean = archive_b64.split(",", 1)[-1].strip()
@@ -3167,21 +3331,35 @@ def _run_openfoam_archive(archive_b64: str, data: Mapping[str, Any]) -> PhysicsR
     extract_dir = root / f"openfoam-case-{uuid.uuid4().hex[:12]}"
     extract_dir.mkdir(parents=True, exist_ok=True)
 
-    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-        zf.extractall(extract_dir)
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            _validate_openfoam_archive_members(zf)
+            zf.extractall(extract_dir)
 
-    # Locate the directory containing system/controlDict
-    case_dir = extract_dir
-    if not (case_dir / "system" / "controlDict").is_file():
-        candidates = list(extract_dir.rglob("system/controlDict"))
-        if not candidates:
-            raise RuntimeError("Uploaded OpenFOAM archive contains no system/controlDict")
-        case_dir = candidates[0].parent.parent
+        # Locate the directory containing system/controlDict
+        case_dir = extract_dir
+        if not (case_dir / "system" / "controlDict").is_file():
+            candidates = list(extract_dir.rglob("system/controlDict"))
+            if not candidates:
+                raise RuntimeError("Uploaded OpenFOAM archive contains no system/controlDict")
+            case_dir = candidates[0].parent.parent
+
+        # Scan the directory that is actually executed: a wrapped archive (myCase/system/controlDict) must not bypass it.
+        _scan_openfoam_case_for_unsafe_content(case_dir)
+    except BaseException:
+        shutil.rmtree(extract_dir, ignore_errors=True)
+        raise
 
     ctrl = (case_dir / "system" / "controlDict").read_text(encoding="utf-8", errors="replace")
     m = re.search(r"application\s+([A-Za-z0-9_]+)\s*;", ctrl)
     solver_name = m.group(1) if m else "simpleFoam"
-    env = _openfoam_env()
+    if solver_name not in _ALLOWED_RESUME_SOLVERS:
+        shutil.rmtree(extract_dir, ignore_errors=True)
+        raise ValueError(
+            f"UNSUPPORTED_ARCHIVE_SOLVER: controlDict application '{solver_name}' is not an allowlisted OpenFOAM solver "
+            f"({', '.join(sorted(_ALLOWED_RESUME_SOLVERS))})."
+        )
+    env = _scrub_secret_env(_openfoam_env())
     executable = _which_openfoam(solver_name, env=env)
     if not executable:
         raise RuntimeError(f"Requested OpenFOAM archive solver '{solver_name}' is not available on worker PATH.")
@@ -3929,9 +4107,11 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
     )
 
     p_dims = "[1 -1 -2 0 0 0 0]" if (compressible or is_vof or solver_stem in {"buoyantSimpleFoam"}) else "[0 2 -2 0 0 0 0]"
-    p_val = outlet_p
+    # Incompressible solvers carry kinematic pressure (m2/s2); API/UI pressures are in Pa, so divide by rho.
+    p_kinematic_scale = 1.0 / fluid["rho"] if p_dims == "[0 2 -2 0 0 0 0]" else 1.0
+    p_val = outlet_p * p_kinematic_scale
     p_inlet_bc = (
-        f"type totalPressure; p0 uniform {inlet_total_p:.8g};"
+        f"type totalPressure; p0 uniform {inlet_total_p * p_kinematic_scale:.8g};"
         if inlet_mode == "pressure_inlet"
         else "type zeroGradient;"
     )
@@ -5073,6 +5253,7 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
     raw_cad, cad_filename = _extract_upload_path_content(data)
     used_gmsh_cad = False
     cad_patch_nodes: Dict[str, List[int]] = {}
+    cad_patch_areas: Dict[str, float] = {}
     nodes: Dict[Tuple[int, int, int], int] = {}
     node_coords: Dict[int, Tuple[float, float, float]] = {}
     elements: List[Tuple[int, ...]] = []
@@ -5109,6 +5290,9 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
                 for pname, nids in raw_pn.items()
                 if isinstance(nids, (list, tuple))
             }
+        raw_pa = cad_mesh_res.get("patch_areas") or {}
+        if isinstance(raw_pa, Mapping):
+            cad_patch_areas = {str(pname): float(area) for pname, area in raw_pa.items()}
         is_second_order = any(len(nids) >= 10 for _, nids in vol_elems.values())
         if is_thermal_only:
             elem_type = "DC3D10" if is_second_order else "DC3D4"
@@ -5311,6 +5495,35 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
                 return nids
         return face_nodes(pname)
 
+    def _resolve_ccx_patch_area(pname: str) -> float:
+        """Exact surface area (m^2) of a named patch; never an invented disc and never a bounding-box slab."""
+        matched: Optional[str] = None
+        if pname in cad_patch_nodes and cad_patch_nodes[pname]:
+            matched = pname
+        else:
+            low = pname.lower()
+            for key, nids in cad_patch_nodes.items():
+                if nids and (key.lower() == low or low in key.lower() or key.lower() in low):
+                    matched = key
+                    break
+        area: Optional[float] = cad_patch_areas.get(matched) if matched is not None else None
+        if area is None and matched is None and not used_gmsh_cad:
+            box_face_area = {
+                "xmin": height * depth, "x_min": height * depth, "left": height * depth,
+                "xmax": height * depth, "x_max": height * depth, "right": height * depth,
+                "ymin": length * depth, "y_min": length * depth, "bottom": length * depth,
+                "ymax": length * depth, "y_max": length * depth, "top": length * depth,
+                "zmin": length * height, "z_min": length * height, "front": length * height,
+                "zmax": length * height, "z_max": length * height, "back": length * height,
+            }
+            area = box_face_area.get(pname.lower())
+        if area is None or not math.isfinite(area) or area <= 0.0:
+            raise ValueError(
+                f"Cannot apply a pressure/flux to '{pname}': no exact patch area is available "
+                "(the name did not resolve to a named CAD surface or a structured box face)."
+            )
+        return area
+
     with inp.open("a", encoding="utf-8") as f:
         f.write(f"*NSET,NSET=ALL\n{_ccx_id_lines(ordered_nids)}")
         f.write(f"*ELSET,ELSET=EALL\n{_ccx_id_lines(range(1, len(elements) + 1))}")
@@ -5344,7 +5557,7 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
                         bval = None
                     f.write(f"*NSET,NSET=BP_TH_{bp_idx}\n{_ccx_id_lines(bp_nids)}")
                     if bval is not None and "flux" in btype:
-                        q_total = bval * (math.pi * pin_radius * pin_radius)
+                        q_total = bval * _resolve_ccx_patch_area(pname)
                         thermal_pin_flux_cards.append(f"*CFLUX\nBP_TH_{bp_idx},11,{q_total / len(bp_nids):.15g}\n")
                     elif bval is not None:
                         tv_k = bval + 273.15 if bval < 150.0 else bval
@@ -5388,7 +5601,10 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
                 face = constraint.get("face") or constraint.get("surface")
                 ids = _resolve_ccx_patch_nodes(str(face)) if face else list(constraint.get("nodes", []))
                 if not ids:
-                    continue
+                    raise ValueError(
+                        f"CalculiX constraint #{index} (face/surface={face!r}) resolved to 0 nodes; "
+                        "refusing to substitute a default support for a boundary condition the user requested."
+                    )
                 dofs = constraint.get("dof", constraint.get("dofs", [1, 2, 3]))
                 if isinstance(dofs, (str, int)):
                     dofs = [int(dofs)]
@@ -5411,26 +5627,38 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
                     btype = str(bp.get("type") or "").lower()
                     bp_nids = _resolve_ccx_patch_nodes(pname)
                     if not bp_nids:
+                        if any(
+                            tok in btype
+                            for tok in ("fixed", "pinned", "frictionless", "wall", "displacement", "support", "load", "force", "pressure")
+                        ):
+                            raise ValueError(
+                                f"CalculiX boundary patch '{pname}' (type '{btype}') resolved to 0 nodes; "
+                                "refusing to skip a mechanical boundary condition."
+                            )
                         continue
                     if any(tok in btype for tok in ("fixed", "pinned", "frictionless", "wall", "displacement", "support")):
                         f.write(f"*NSET,NSET=BP_FIX_{bp_idx}\n{_ccx_id_lines(bp_nids)}")
                         if "displacement" in btype and bp.get("value") is not None:
                             try:
                                 dval = float(bp["value"])
-                                f.write(f"*BOUNDARY\nBP_FIX_{bp_idx},1,1,0\nBP_FIX_{bp_idx},3,3,0\nBP_FIX_{bp_idx},2,2,{dval}\n")
-                            except (TypeError, ValueError):
-                                f.write(f"*BOUNDARY\nBP_FIX_{bp_idx},1,3,0\n")
+                            except (TypeError, ValueError) as exc:
+                                raise ValueError(
+                                    f"CalculiX boundary patch '{pname}': displacement value {bp['value']!r} is not numeric."
+                                ) from exc
+                            f.write(f"*BOUNDARY\nBP_FIX_{bp_idx},1,1,0\nBP_FIX_{bp_idx},3,3,0\nBP_FIX_{bp_idx},2,2,{dval}\n")
                         else:
                             f.write(f"*BOUNDARY\nBP_FIX_{bp_idx},1,3,0\n")
                         applied_any_constraint = True
                     elif any(tok in btype for tok in ("load", "force", "pressure")):
                         try:
                             bval = float(bp.get("value"))
-                        except (TypeError, ValueError):
-                            bval = 0.0
+                        except (TypeError, ValueError) as exc:
+                            raise ValueError(
+                                f"CalculiX boundary patch '{pname}' (type '{btype}'): load value {bp.get('value')!r} is not numeric."
+                            ) from exc
                         if abs(bval) > 0.0:
                             f.write(f"*NSET,NSET=BP_LOAD_{bp_idx}\n{_ccx_id_lines(bp_nids)}")
-                            total_f = (bval * 1e6 * (math.pi * pin_radius * pin_radius)) if "pressure" in btype else bval
+                            total_f = (bval * 1e6 * _resolve_ccx_patch_area(pname)) if "pressure" in btype else bval
                             c_val = -total_f / len(bp_nids)
                             load_cards.append(f"*CLOAD\nBP_LOAD_{bp_idx},2,{c_val:.15g}\n")
 
@@ -5446,6 +5674,11 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
                     if not pin_nids and isinstance(pt, (list, tuple)) and len(pt) == 3:
                         pin_nids = _select_nodes_near_point(node_coords, pt, pin_radius)
                     if not pin_nids:
+                        if any(tok in mtype for tok in ("fixed", "pinned", "frictionless", "wall", "displacement", "load", "force", "pressure")):
+                            raise ValueError(
+                                f"CalculiX marker #{m_idx} (type '{mtype}', patchName={pname!r}) has neither a resolvable patch "
+                                "nor a 3-component point."
+                            )
                         continue
                     if any(tok in mtype for tok in ("fixed", "pinned", "frictionless", "wall", "displacement")):
                         f.write(f"*NSET,NSET=PIN_FIX_{m_idx}\n{_ccx_id_lines(pin_nids)}")
@@ -5457,12 +5690,18 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
                     elif any(tok in mtype for tok in ("load", "force", "pressure")):
                         try:
                             mval = float(m.get("value"))
-                        except (TypeError, ValueError):
-                            mval = 0.0
+                        except (TypeError, ValueError) as exc:
+                            raise ValueError(
+                                f"CalculiX marker #{m_idx} (type '{mtype}'): load value {m.get('value')!r} is not numeric."
+                            ) from exc
                         if abs(mval) > 0.0:
                             f.write(f"*NSET,NSET=PIN_LOAD_{m_idx}\n{_ccx_id_lines(pin_nids)}")
                             norm = m.get("normal") if isinstance(m.get("normal"), (list, tuple)) and len(m.get("normal")) == 3 else [0.0, 1.0, 0.0]
-                            total_f = (mval * 1e6 * (math.pi * pin_radius * pin_radius)) if "pressure" in mtype else mval
+                            if "pressure" in mtype:
+                                load_area = _resolve_ccx_patch_area(pname) if pname else (math.pi * pin_radius * pin_radius)
+                                total_f = mval * 1e6 * load_area
+                            else:
+                                total_f = mval
                             for dof, comp in enumerate(norm, start=1):
                                 c_val = (-total_f * float(comp)) / len(pin_nids)
                                 if abs(c_val) > 1e-12:
@@ -5514,10 +5753,21 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
                     components = [components.get("x", 0), components.get("y", 0), components.get("z", 0)]
                 components = [float(v) for v in components]
                 ids = face_nodes(str(load["face"])) if load.get("face") else list(load.get("nodes", []))
+                if not ids:
+                    raise ValueError(
+                        f"CalculiX load #{index} (face={load.get('face')!r}) resolved to 0 nodes; refusing to drop a requested load."
+                    )
                 if ids:
                     f.write(f"*NSET,NSET=LOAD_{index}\n" + _ccx_id_lines(ids))
-                    total = float(load.get("total", load.get("value", load.get("magnitude", 1.0))))
-                    nodal = [v / len(ids) for v in components] if any(components) else [0.0, -total / len(ids), 0.0]
+                    if any(components):
+                        nodal = [v / len(ids) for v in components]
+                    else:
+                        raw_total = next((load[key] for key in ("total", "value", "magnitude") if key in load), None)
+                        if raw_total is None:
+                            raise ValueError(
+                                f"CalculiX load #{index} has no force components and no total/value/magnitude."
+                            )
+                        nodal = [0.0, -float(raw_total) / len(ids), 0.0]
                     for dof, value in enumerate(nodal, start=1):
                         if abs(value) > 0:
                             load_cards.append(f"*CLOAD\nLOAD_{index},{dof},{value:.15g}\n")
@@ -6755,7 +7005,9 @@ def resume_openfoam_case(parent_case_dir: str, resume_params: Mapping[str, Any])
         )
 
     if not is_multiregion:
-        verify_openfoam_convergence(new_case_dir, solver_name)
+        resume_verification = verify_openfoam_convergence(new_case_dir, solver_name)
+        if not resume_verification["valid"]:
+            raise OpenFOAMVerificationError(resume_verification["error"])
 
     foam_to_vtk = _which_openfoam("foamToVTK", env=env)
     if foam_to_vtk:
@@ -7434,7 +7686,7 @@ run_vv_suite_task._raw_bound_fn = _execute_vv_suite_task  # type: ignore[attr-de
 # ---------------------------------------------------------------------------
 def _run_volumetric_binary_task(fn: Callable[..., bytes], *args: Any, **kwargs: Any) -> Dict[str, Any]:
     """Run a Zero-Mock PyVista volumetric operation and wrap NSR1 bytes into JSON-safe base64 envelope."""
-    _ensure_app_root_on_sys_path()
+    _ensure_app_on_sys_path()
     from backend.volumetric_post import (
         VolumetricBackendUnavailableError,
         VolumetricDataUnavailableError,
@@ -7459,7 +7711,7 @@ def _run_volumetric_binary_task(fn: Callable[..., bytes], *args: Any, **kwargs: 
 @celery_app.task(name="universal_dispatcher.post_volume_metadata", soft_time_limit=90, time_limit=120)
 def post_volume_metadata_task(case_dir: str) -> Dict[str, Any]:
     """Inspect real solver 3D volumetric dataset metadata (bounds, fields, bad cells) on worker."""
-    _ensure_app_root_on_sys_path()
+    _ensure_app_on_sys_path()
     from backend.volumetric_post import (
         VolumetricBackendUnavailableError,
         VolumetricDataUnavailableError,
@@ -7480,7 +7732,7 @@ def post_volume_metadata_task(case_dir: str) -> Dict[str, Any]:
 @celery_app.task(name="universal_dispatcher.post_volume_surface_binary", soft_time_limit=120, time_limit=150)
 def post_volume_surface_binary_task(case_dir: str, field_name: Optional[str] = None) -> Dict[str, Any]:
     """Extract triangulated outer surface mesh in NSR1 binary container."""
-    _ensure_app_root_on_sys_path()
+    _ensure_app_on_sys_path()
     from backend.volumetric_post import export_case_surface_binary
 
     return _run_volumetric_binary_task(export_case_surface_binary, case_dir, field_name)
@@ -7494,7 +7746,7 @@ def post_volume_slice_binary_task(
     field_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Compute a real 3D volumetric cutting plane slice in NSR1 binary container."""
-    _ensure_app_root_on_sys_path()
+    _ensure_app_on_sys_path()
     from backend.volumetric_post import compute_volumetric_slice
 
     return _run_volumetric_binary_task(compute_volumetric_slice, case_dir, axis, offset_ratio, field_name)
@@ -7510,7 +7762,7 @@ def post_volume_streamlines_binary_task(
     max_time: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Integrate true 3D RK4 streamlines from solver vector field in NSR1 binary container."""
-    _ensure_app_root_on_sys_path()
+    _ensure_app_on_sys_path()
     from backend.volumetric_post import compute_volumetric_streamlines
 
     return _run_volumetric_binary_task(
@@ -7531,7 +7783,7 @@ def post_volume_isosurface_binary_task(
     iso_value: float,
 ) -> Dict[str, Any]:
     """Extract a real 3D iso-surface contour in NSR1 binary container."""
-    _ensure_app_root_on_sys_path()
+    _ensure_app_on_sys_path()
     from backend.volumetric_post import compute_volumetric_isosurface
 
     return _run_volumetric_binary_task(compute_volumetric_isosurface, case_dir, field_name, iso_value)
@@ -7682,7 +7934,7 @@ def stop_worker_heartbeat() -> None:
 # Directive 06: OpenCASCADE CAD Preparation Worker Tasks (Zero-Mock)
 # ---------------------------------------------------------------------------
 def _run_cad_occ_worker_op(fn: Callable[..., Dict[str, Any]], *args: Any, **kwargs: Any) -> Dict[str, Any]:
-    _ensure_app_root_on_sys_path()
+    _ensure_app_on_sys_path()
     from backend.cad_occ import CadBackendUnavailableError, CadPreparationError
 
     try:
@@ -7699,7 +7951,7 @@ def _run_cad_occ_worker_op(fn: Callable[..., Dict[str, Any]], *args: Any, **kwar
 @celery_app.task(name="universal_dispatcher.cad_inspect_assembly", soft_time_limit=90, time_limit=120)
 def cad_inspect_assembly_task(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Inspect STEP/IGES/BREP units, solids, and mating interfaces via real OpenCASCADE."""
-    _ensure_app_root_on_sys_path()
+    _ensure_app_on_sys_path()
     from backend.cad_occ import inspect_cad_assembly
 
     raw_bytes, cad_filename = _extract_upload_path_content(payload)
@@ -7716,7 +7968,7 @@ def cad_inspect_assembly_task(payload: Dict[str, Any]) -> Dict[str, Any]:
 @celery_app.task(name="universal_dispatcher.cad_extract_fluid", soft_time_limit=120, time_limit=150)
 def cad_extract_fluid_task(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Run real OpenCASCADE Boolean fluid volume extraction (external enclosure or internal cavity)."""
-    _ensure_app_root_on_sys_path()
+    _ensure_app_on_sys_path()
     from backend.cad_occ import extract_fluid_volume
 
     raw_bytes, cad_filename = _extract_upload_path_content(payload)
@@ -7734,7 +7986,7 @@ def cad_extract_fluid_task(payload: Dict[str, Any]) -> Dict[str, Any]:
 @celery_app.task(name="universal_dispatcher.cad_prepare_multibody", soft_time_limit=120, time_limit=150)
 def cad_prepare_multibody_task(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Prepare a multi-body CAD assembly (conformal CHT fragment or disjoint CalculiX contact)."""
-    _ensure_app_root_on_sys_path()
+    _ensure_app_on_sys_path()
     from backend.cad_occ import prepare_multibody_assembly
 
     raw_bytes, cad_filename = _extract_upload_path_content(payload)
@@ -7758,7 +8010,7 @@ def cad_prepare_multibody_task(payload: Dict[str, Any]) -> Dict[str, Any]:
 )
 def run_optimization_study_task(self, workspace_id: str, study_id: str) -> Dict[str, Any]:
     """Execute a multi-trial Bayesian Design Optimization study using REAL solver runs per trial."""
-    _ensure_app_root_on_sys_path()
+    _ensure_app_on_sys_path()
     from backend.design_optimizer import DesignOptimizationService
     from backend.physics_ai_surrogate import _extract_numeric_outputs_from_result
 
@@ -7834,7 +8086,7 @@ def run_optimization_study_task(self, workspace_id: str, study_id: str) -> Dict[
 )
 def run_adjoint_optimization_task(self, workspace_id: str, study_id: str, config: Dict[str, Any]) -> Dict[str, Any]:
     """Execute a REAL OpenFOAM v2406 adjointOptimisationFoam topology/sensitivity run."""
-    _ensure_app_root_on_sys_path()
+    _ensure_app_on_sys_path()
     from backend.adjoint_optimizer import run_openfoam_adjoint_optimization
     from backend.design_optimizer import DesignOptimizationService
 

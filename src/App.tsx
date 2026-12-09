@@ -360,6 +360,7 @@ export default function App() {
             domain_height: row.dhMeters,
             pressure_load_mpa: row.velocity,
             elastic_modulus_gpa: row.elasticModulusGpa,
+            ...(Number.isFinite(row.elasticModulusGpa) ? { young_modulus: Number(row.elasticModulusGpa) * 1e9 } : {}),
             poisson_ratio: row.poissonRatio,
             yield_strength_mpa: row.yieldStrengthMpa,
             support_type: row.supportType,
@@ -376,6 +377,8 @@ export default function App() {
             wall_temperature: row.wallTempK,
             density: row.rhoEff,
             viscosity: row.muEff,
+            fluid_density: row.rhoEff,
+            dynamic_viscosity: row.muEff,
             thermal_conductivity: row.kEff,
             specific_heat: row.cpEff,
             turbulence_model: row.regime,
@@ -394,6 +397,7 @@ export default function App() {
       pressure: prev.pressure || '101325',
       meshSize: prev.meshSize || String(Number((row.dhMeters / 10).toFixed(4))),
       thermalConductivity: String(row.kEff),
+      ...(isFea ? {} : { fluidDensity: String(row.rhoEff), dynamicViscosity: String(row.muEff) }),
     }));
     setCurrentProject((prev) =>
       prev

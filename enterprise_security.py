@@ -1411,6 +1411,29 @@ _WEAK_SECRET_MARKERS = (
 )
 
 
+def _normalize_secret_for_marker_scan(value: str) -> str:
+    """Lower-case and drop separators so CHANGE_ME / change-me / 'change me' all hit the same marker."""
+    return re.sub(r"[\s_\-.]+", "", value.lower())
+
+
+_WEAK_SECRET_MARKERS_NORMALIZED = tuple(_normalize_secret_for_marker_scan(m) for m in _WEAK_SECRET_MARKERS)
+
+
+def _looks_like_placeholder_secret(value: str) -> bool:
+    normalized = _normalize_secret_for_marker_scan(value)
+    return any(marker in normalized for marker in _WEAK_SECRET_MARKERS_NORMALIZED)
+
+
+_PRODUCTION_SECRET_ENV_VARS = (
+    "POSTGRES_PASSWORD",
+    "REDIS_PASSWORD",
+    "MINIO_ROOT_PASSWORD",
+    "NASEER_S3_SECRET_KEY",
+    "NASEER_METRICS_TOKEN",
+    "NASEER_ADMIN_PASSCODE",
+)
+
+
 def validate_production_config(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """Validate mandatory production security invariants when NASEER_ENV=production.
 
@@ -1433,10 +1456,15 @@ def validate_production_config(env: Optional[Dict[str, str]] = None) -> Dict[str
     jwt_lower = jwt_secret.lower()
     if len(jwt_secret) < 32:
         failures.append("NASEER_JWT_SECRET must be set and at least 32 characters long in production.")
-    elif any(marker in jwt_lower for marker in _WEAK_SECRET_MARKERS) or len(set(jwt_secret)) < 8:
+    elif _looks_like_placeholder_secret(jwt_secret) or len(set(jwt_secret)) < 8:
         failures.append(
             "NASEER_JWT_SECRET appears to be a weak, repeated, or placeholder value; generate a high-entropy secret."
         )
+
+    for secret_name in _PRODUCTION_SECRET_ENV_VARS:
+        secret_value = str(source.get(secret_name) or "").strip()
+        if secret_value and _looks_like_placeholder_secret(secret_value):
+            failures.append(f"{secret_name} still holds a placeholder value; generate a real secret.")
 
     auth_mode = str(source.get("NASEER_AUTH_MODE") or "local_open").strip().lower()
     if auth_mode != "enforced":

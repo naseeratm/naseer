@@ -15,12 +15,15 @@ services:
       context: .
       dockerfile: Dockerfile.api
     environment:
-      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
-      CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/0}
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
       CAE_SQLITE_PATH: /app/jobs/cae.db
       NASEER_JOB_DIR: /app/jobs
       OPENFOAM_CASE_ROOT: /app/jobs
       NASEER_MPI_CORES_PER_WORKER: ${NASEER_MPI_CORES_PER_WORKER:-4}
+      NASEER_AUTH_MODE: ${NASEER_AUTH_MODE:-enforced}
+      NASEER_JWT_SECRET: ${NASEER_JWT_SECRET:?Set NASEER_JWT_SECRET (at least 32 random characters)}
+      NASEER_ALLOWED_ORIGINS: ${NASEER_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
     depends_on:
       redis:
         condition: service_healthy
@@ -44,8 +47,8 @@ services:
       - --prefetch-multiplier=1
       - -Ofair
     environment:
-      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
-      CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/0}
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
       CAE_SQLITE_PATH: /app/jobs/cae.db
       NASEER_JOB_DIR: /app/jobs
       OPENFOAM_CASE_ROOT: /app/jobs
@@ -65,11 +68,20 @@ services:
 
   redis:
     image: redis:7-alpine
-    command: redis-server --appendonly yes --maxmemory 1024mb --maxmemory-policy noeviction
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--maxmemory"
+      - "1024mb"
+      - "--maxmemory-policy"
+      - "noeviction"
+      - "--requirepass"
+      - "${REDIS_PASSWORD:?Set REDIS_PASSWORD}"
     ports:
-      - "${NASEER_REDIS_PORT:-6379}:6379"
+      - "${NASEER_REDIS_BIND:-127.0.0.1}:${NASEER_REDIS_PORT:-6379}:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=${REDIS_PASSWORD} redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10

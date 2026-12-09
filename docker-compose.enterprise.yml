@@ -13,13 +13,16 @@ services:
     image: redis:7-alpine
     container_name: naseer_cae_redis_ent
     restart: unless-stopped
-    command: redis-server --appendonly yes
-    ports:
-      - "6379:6379"
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--requirepass"
+      - "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=${REDIS_PASSWORD} redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -49,8 +52,8 @@ services:
       MINIO_ROOT_USER: ${NASEER_S3_ACCESS_KEY:?Set NASEER_S3_ACCESS_KEY in .env}
       MINIO_ROOT_PASSWORD: ${NASEER_S3_SECRET_KEY:?Set NASEER_S3_SECRET_KEY in .env}
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - minio_data:/data
     healthcheck:
@@ -84,16 +87,16 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - CELERY_BROKER_URL=redis://redis:6379/0
-      - CELERY_RESULT_BACKEND=redis://redis:6379/0
-      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD}@redis:6379/0
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
       - CAE_WORK_DIR=/shared_jobs
       - NASEER_JOB_DIR=/shared_jobs
       - OPENFOAM_CASE_ROOT=/shared_jobs
       - CAE_DATABASE_URL=postgresql+psycopg://${POSTGRES_USER:-naseer}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-naseer_cae}
       - NASEER_AUTH_MODE=${NASEER_AUTH_MODE:-enforced}
       - NASEER_JWT_SECRET=${NASEER_JWT_SECRET:?Set NASEER_JWT_SECRET in .env}
-      - NASEER_ADMIN_PASSCODE=${NASEER_ADMIN_PASSCODE:-}
+      - NASEER_ADMIN_PASSCODE=${NASEER_ADMIN_PASSCODE:?Set NASEER_ADMIN_PASSCODE in .env}
       - NASEER_ALLOWED_ORIGINS=${NASEER_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       - NASEER_S3_ENDPOINT=http://minio:9000
       - NASEER_S3_BUCKET=${NASEER_S3_BUCKET:-naseer-cae-archives}
@@ -117,9 +120,9 @@ services:
     container_name: naseer_cae_worker_ent
     restart: unless-stopped
     environment:
-      - CELERY_BROKER_URL=redis://redis:6379/0
-      - CELERY_RESULT_BACKEND=redis://redis:6379/0
-      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD}@redis:6379/0
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
       - CAE_WORK_DIR=/shared_jobs
       - NASEER_JOB_DIR=/shared_jobs
       - OPENFOAM_CASE_ROOT=/shared_jobs

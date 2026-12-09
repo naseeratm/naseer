@@ -336,6 +336,11 @@ export function getMissingSimulationInputs(inputs: SimulationInputs): string[] {
     }
   }
 
+  if (inputs.simulationType === 'CFD_Incompressible' || inputs.simulationType === 'CHT_Coupled') {
+    if (!isFiniteNumberString(inputs.fluidDensity) || Number(inputs.fluidDensity) <= 0) missing.push('Fluid Density');
+    if (!isFiniteNumberString(inputs.dynamicViscosity) || Number(inputs.dynamicViscosity) <= 0) missing.push('Dynamic Viscosity');
+  }
+
   if (isStructuralFamily(inputs.simulationType)) {
     const hasLoadOrDisp =
       isFiniteNumberString(inputs.displacement) ||

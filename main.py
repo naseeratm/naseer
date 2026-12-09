@@ -415,6 +415,32 @@ class SimulationRequest(BaseModel):
         if self.simulation_type == PhysicsType.CFD_COMPRESSIBLE:
             if self.pressure is None or self.pressure <= 0.0:
                 raise ValueError("Compressible CFD requires a strictly positive absolute pressure (Pa).")
+
+        if self.simulation_type in (PhysicsType.CFD_INCOMPRESSIBLE, PhysicsType.CHT_COUPLED):
+            fluid_props = self.fluid_properties if isinstance(self.fluid_properties, dict) else {}
+
+            def _is_positive(value: Any) -> bool:
+                return (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(value)
+                    and value > 0.0
+                )
+
+            missing_fluid: List[str] = []
+            if not (_is_positive(self.fluid_density) or _is_positive(fluid_props.get("density"))):
+                missing_fluid.append("fluid_density (kg/m3)")
+            if not (
+                _is_positive(self.dynamic_viscosity)
+                or _is_positive(fluid_props.get("dynamic_viscosity"))
+                or _is_positive(fluid_props.get("viscosity"))
+            ):
+                missing_fluid.append("dynamic_viscosity (Pa s)")
+            if missing_fluid:
+                raise ValueError(
+                    f"{self.simulation_type.value} requires explicit fluid properties: {', '.join(missing_fluid)}. "
+                    "Refusing to fall back to solid-material defaults."
+                )
         return self
 
     def to_solver_payload(self) -> dict:
@@ -453,11 +479,20 @@ class SimulationRequest(BaseModel):
         }
         payload["material"] = payload["material_properties"]
 
+        # Fluid solvers read these top-level keys as *fluid* properties (_compute_effective_fluid_props). The field
+        # defaults above are solid (steel) values, so for fluid types they are forwarded only when the caller set them.
+        if self.simulation_type in (PhysicsType.CFD_INCOMPRESSIBLE, PhysicsType.CFD_COMPRESSIBLE, PhysicsType.CHT_COUPLED):
+            for solid_default_key in ("density", "thermal_conductivity_k", "specific_heat"):
+                if solid_default_key not in self.model_fields_set:
+                    payload.pop(solid_default_key, None)
+
         fluid_props = dict(payload.get("fluid_properties") or {})
         if self.fluid_density is not None and self.fluid_density > 0:
             fluid_props.setdefault("density", self.fluid_density)
         if self.dynamic_viscosity is not None and self.dynamic_viscosity > 0:
             fluid_props.setdefault("viscosity", self.dynamic_viscosity)
+        if "dynamic_viscosity" not in fluid_props and "viscosity" in fluid_props:
+            fluid_props["dynamic_viscosity"] = fluid_props["viscosity"]
         if fluid_props:
             payload["fluid_properties"] = fluid_props
 
@@ -1269,7 +1304,7 @@ async def run_simulation(request: SimulationRequest, http_request: Request):
             )
     else:
         direct_started = time.perf_counter()
-        result = execute_simulation(payload)
+        result = await asyncio.to_thread(execute_simulation, payload)
         direct_wall = max(0.0, time.perf_counter() - direct_started)
         security_service.record_audit(
             actor_email=actor["email"],

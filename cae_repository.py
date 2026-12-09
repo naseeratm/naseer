@@ -67,6 +67,10 @@ else:
     Job = None  # type: ignore[assignment]
 
 
+# Terminal states are final: a late worker heartbeat or result write must not revive a finished job.
+_TERMINAL_JOB_STATES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
+
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -247,11 +251,14 @@ class JobRepository:
     ) -> dict[str, Any] | None:
         if self._use_sqlalchemy:
             with Session(self.engine) as session:
-                job = session.get(Job, task_id)
+                job = session.get(Job, task_id, with_for_update=True)
                 if job is None:
                     return None
+                new_status = status.upper()
+                if job.status in _TERMINAL_JOB_STATES and new_status != job.status:
+                    return self._serialize(job)
                 now = utcnow()
-                job.status = status.upper()
+                job.status = new_status
                 job.updated_at = now
                 if progress is not None:
                     job.progress = max(0, min(100, progress))
@@ -276,6 +283,8 @@ class JobRepository:
                 return None
             now_iso = utcnow().isoformat()
             new_status = status.upper()
+            if row["status"] in _TERMINAL_JOB_STATES and new_status != row["status"]:
+                return self.get(task_id)
             new_progress = max(0, min(100, progress)) if progress is not None else int(row["progress"])
             new_logs = json.dumps(logs, ensure_ascii=False, default=str) if logs is not None else row["logs_json"]
             new_artifacts = (
@@ -294,7 +303,7 @@ class JobRepository:
                 UPDATE cae_jobs
                 SET status = ?, progress = ?, logs_json = ?, artifacts_json = ?,
                     result_json = ?, error = ?, updated_at = ?, started_at = ?, completed_at = ?
-                WHERE id = ?
+                WHERE id = ? AND (status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED') OR status = ?)
                 """,
                 (
                     new_status,
@@ -307,6 +316,7 @@ class JobRepository:
                     started_at,
                     completed_at,
                     task_id,
+                    new_status,
                 ),
             )
             conn.commit()
