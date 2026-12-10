@@ -451,7 +451,7 @@ export function renderReportBody(report: RealReport, assets: ReportAssets): stri
       `<div class="rp-proof-box">` +
       `<div class="rp-proof-title">1. رابط التحقق الفوري والبصمة التشفيرية (SHA-256 Provenance):</div>` +
       `<div class="rp-manuscript-snippet">` +
-      `<strong>Verification URL:</strong> <a href="${verificationUrl}" target="_blank" style="color:#0284c7;text-decoration:underline;">${verificationUrl}</a><br/>` +
+      `<strong>Verification URL:</strong> <a href="${esc(verificationUrl)}" target="_blank" rel="noopener noreferrer" style="color:#0284c7;text-decoration:underline;">${esc(verificationUrl)}</a><br/>` +
       `<strong>SHA-256 Hash:</strong> ${esc(inputHash)}<br/>` +
       `<strong>Job ID:</strong> ${esc(report.jobId || 'pending')} · <strong>Draft Mode:</strong> ${report.isPreRunDraft ? 'YES (Pre-Run)' : 'NO (Verified Run)'}` +
       `</div>` +

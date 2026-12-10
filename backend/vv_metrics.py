@@ -937,9 +937,26 @@ STRUCTURAL_DEFAULT_DIVISIONS = 2
 def _base_divisions(payload: Mapping[str, Any]) -> dict[str, int]:
     mesh = payload.get("mesh") if isinstance(payload.get("mesh"), Mapping) else {}
     divisions = mesh.get("divisions") if isinstance(mesh.get("divisions"), Mapping) else {}
+    geom = payload.get("geometry") if isinstance(payload.get("geometry"), Mapping) else {}
+    dom = payload.get("domain") if isinstance(payload.get("domain"), Mapping) else {}
+    ms = _finite(payload.get("mesh_size"))
+    dim_map = {
+        "x": _finite(payload.get("width_x") if payload.get("width_x") is not None else dom.get("width_x", geom.get("length"))),
+        "y": _finite(payload.get("height_y") if payload.get("height_y") is not None else dom.get("height_y", geom.get("height"))),
+        "z": _finite(payload.get("depth_z") if payload.get("depth_z") is not None else dom.get("depth_z", geom.get("depth"))),
+    }
+    caps = {"x": 40, "y": 40, "z": 16}
+    use_geom = ms is not None and ms > 0 and all(v is not None and v > 0 for v in dim_map.values())
     result = {}
     for axis in ("x", "y", "z"):
-        raw = divisions.get(axis, mesh.get(f"n{axis}", STRUCTURAL_DEFAULT_DIVISIONS))
+        if axis in divisions:
+            raw = divisions[axis]
+        elif f"n{axis}" in mesh:
+            raw = mesh[f"n{axis}"]
+        elif use_geom:
+            raw = max(2, min(caps[axis], int(round(dim_map[axis] / max(ms, 1e-4)))))
+        else:
+            raw = STRUCTURAL_DEFAULT_DIVISIONS
         result[axis] = max(1, int(raw))
     return result
 

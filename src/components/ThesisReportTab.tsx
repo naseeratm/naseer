@@ -14,6 +14,7 @@ import {
 } from '../utils/exporter';
 
 import { StudioLocale } from '../utils/i18n';
+import { sanitizeReportHtml } from '../utils/htmlSanitizer';
 
 interface ThesisReportTabProps {
   project: ThesisProject;
@@ -157,7 +158,7 @@ export const ThesisReportTab: React.FC<ThesisReportTabProps> = ({ project, onPri
           <style>{REPORT_CSS}</style>
           <div
             className="rounded-lg bg-white px-10 py-9 shadow-2xl shadow-black/40 print:rounded-none print:p-0 print:shadow-none"
-            dangerouslySetInnerHTML={{ __html: reportHtml }}
+            dangerouslySetInnerHTML={{ __html: sanitizeReportHtml(reportHtml) }}
           />
         </>
       ) : (

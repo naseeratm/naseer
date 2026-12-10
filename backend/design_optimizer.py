@@ -19,6 +19,30 @@ import json
 import math
 import random
 import sqlite3
+
+class _ClosingSQLiteConnection(sqlite3.Connection):
+    """SQLite connection that commits/rolls back AND closes the OS handle on `with` exit."""
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+
+
+def _open_hardened_sqlite(db_path: str, *, foreign_keys: bool = False) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), timeout=30.0, factory=_ClosingSQLiteConnection)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA busy_timeout = 30000;")
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        if foreign_keys:
+            conn.execute("PRAGMA foreign_keys = ON;")
+    except sqlite3.DatabaseError:
+        pass
+    return conn
+
 import time
 import uuid
 from datetime import datetime, timezone
@@ -629,10 +653,8 @@ class DesignOptimizationService:
             self._init_sqlite_schema()
 
     def _sqlite_conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._sqlite_path, timeout=30)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON;")
-        return conn
+        assert self._sqlite_path is not None
+        return _open_hardened_sqlite(str(self._sqlite_path), foreign_keys=True)
 
     def _init_sqlite_schema(self) -> None:
         with self._sqlite_conn() as conn:
@@ -1438,21 +1460,26 @@ class DesignOptimizationService:
         if adjoint_result.get("initial_objective") is not None:
             outputs["initial_objective"] = adjoint_result["initial_objective"]
 
+        has_real_obj = final_obj is not None and math.isfinite(float(final_obj))
+        adj_conv_flag = adjoint_result.get("converged")
+        is_feasible = bool(has_real_obj and (adj_conv_flag is not False))
+        violation = 0.0 if is_feasible else 1.0
+        verified_flag = bool(has_real_obj and adjoint_result.get("case_directory"))
         tr = self._insert_trial(
             study_id=study_id,
             workspace_id=workspace_id,
             trial_number=1,
             parameters={k: v for k, v in cfg.items() if _to_finite_float(v) is not None},
             outputs=outputs,
-            objective_values={obj_metric: final_obj} if final_obj is not None else {},
-            feasible=True,
-            constraint_violation=0.0,
+            objective_values={obj_metric: final_obj} if has_real_obj else {},
+            feasible=is_feasible,
+            constraint_violation=violation,
             evaluation_source="adjoint_openfoam",
             linked_task_id=task_id,
-            verified_by_docker=True,
+            verified_by_docker=verified_flag,
             acquisition_value=None,
             duration_sec=_to_finite_float(adjoint_result.get("process_time")),
-            status="COMPLETED",
+            status="COMPLETED" if has_real_obj else "FAILED",
         )
         history = adjoint_result.get("objective_history") or []
         conv = [
@@ -1460,20 +1487,20 @@ class DesignOptimizationService:
                 "trial_number": int(idx),
                 "trial_id": tr["id"],
                 "objective_value": h.get("value"),
-                "best_feasible": h.get("value"),
-                "feasible": True,
+                "best_feasible": h.get("value") if is_feasible else None,
+                "feasible": is_feasible,
             }
             for idx, h in enumerate(history, start=1)
         ]
         self._update_study_state(
             workspace_id,
             study_id,
-            status="COMPLETED",
-            completed_trials=1,
-            best_trial_id=tr["id"],
-            pareto_trial_ids=[tr["id"]],
+            status="COMPLETED" if has_real_obj else "FAILED",
+            completed_trials=1 if has_real_obj else 0,
+            best_trial_id=tr["id"] if is_feasible else None,
+            pareto_trial_ids=[tr["id"]] if is_feasible else [],
             summary_patch={
-                "feasible_count": 1,
+                "feasible_count": 1 if is_feasible else 0,
                 "convergence": conv,
                 "adjoint_result": dict(adjoint_result),
             },

@@ -1,3 +1,4 @@
+import { sanitizeSvgMarkup } from '../utils/htmlSanitizer';
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, FileCheck2, Grid3X3, Loader2, Play, ShieldCheck, XCircle } from 'lucide-react';
 import { MeshQualityReport, MeshStudyKeyResult, ThesisProject, isCurrentMeshStudy } from '../types/thesis';
@@ -349,7 +350,7 @@ export const MeshStudyTab: React.FC<MeshStudyTabProps> = ({
 
           {svg && (
             <section className="overflow-hidden rounded-lg border border-slate-800 bg-slate-900/60">
-              <div className="p-3 [&>svg]:h-auto [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: svg }} />
+              <div className="p-3 [&>svg]:h-auto [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: sanitizeSvgMarkup(svg) }} />
             </section>
           )}
 

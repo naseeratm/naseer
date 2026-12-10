@@ -992,6 +992,11 @@ export function useSolverExecution(options: UseSolverExecutionOptions): UseSolve
         try {
           const isFea = c.geometryMode === 'structural_fea';
           const isCht = !isFea && (c.heatFlux > 0 || (c.wallTempK ?? 0) > c.inletTempK + 0.1);
+          if (isFea && (!Number.isFinite(c.elasticModulusGpa) || !Number.isFinite(c.poissonRatio))) {
+            throw new Error(
+              `Sweep case "${c.caseName}" has no elastic modulus / Poisson ratio; refusing to run with the solver default material.`,
+            );
+          }
           const payload: Record<string, unknown> = isFea
             ? {
                 project_id: currentProject?.id || '',
@@ -1004,6 +1009,7 @@ export function useSolverExecution(options: UseSolverExecutionOptions): UseSolve
                 domain_height: c.dhMeters,
                 pressure_load_mpa: c.velocity,
                 elastic_modulus_gpa: c.elasticModulusGpa,
+                young_modulus: Number(c.elasticModulusGpa) * 1e9,
                 poisson_ratio: c.poissonRatio,
                 yield_strength_mpa: c.yieldStrengthMpa,
                 support_type: c.supportType,
@@ -1025,6 +1031,8 @@ export function useSolverExecution(options: UseSolverExecutionOptions): UseSolve
                 wall_temperature: c.wallTempK,
                 density: c.rhoEff,
                 viscosity: c.muEff,
+                fluid_density: c.rhoEff,
+                dynamic_viscosity: c.muEff,
                 thermal_conductivity: c.kEff,
                 thermal_conductivity_k: c.kEff,
                 specific_heat: c.cpEff,

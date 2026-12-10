@@ -1,3 +1,4 @@
+import { sanitizeSvgMarkup } from '../utils/htmlSanitizer';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -530,7 +531,7 @@ export const ValidationTab: React.FC<ValidationTabProps> = ({
       {/* Overlay Plot */}
       {svg && (
         <section className="overflow-hidden rounded-lg border border-slate-800 bg-slate-900/60">
-          <div className="p-3 [&>svg]:h-auto [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: svg }} />
+          <div className="p-3 [&>svg]:h-auto [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: sanitizeSvgMarkup(svg) }} />
         </section>
       )}
 

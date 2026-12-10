@@ -58,6 +58,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: http: https:; worker-src 'self' blob:;");
   const isProd = process.env.NASEER_ENV === 'production' || process.env.NODE_ENV === 'production';
   const isApi = (req.path || '').startsWith('/api/');
   if (isProd || isApi) {
@@ -91,13 +92,45 @@ async function proxyToFastApi(req: Request, res: Response) {
   try {
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(req.headers)) {
-      if (value === undefined || HOP_BY_HOP_HEADERS.has(name.toLowerCase())) continue;
+      const lower = name.toLowerCase();
+      if (value === undefined || HOP_BY_HOP_HEADERS.has(lower) || lower === 'x-forwarded-for' || lower === 'x-real-ip') continue;
       headers[name] = Array.isArray(value) ? value.join(', ') : value;
     }
+    const remoteAddr = String(req.socket?.remoteAddress || '127.0.0.1').replace(/^::ffff:/, '');
+    const trustUpstreamProxy = process.env.NASEER_TRUST_PROXY === '1';
+    const incomingXff = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'].trim() : '';
+    headers['x-forwarded-for'] = trustUpstreamProxy && incomingXff ? `${incomingXff}, ${remoteAddr}` : remoteAddr;
+    headers['x-real-ip'] = remoteAddr;
+
+    const isLargeUploadRoute =
+      pathname.startsWith('/api/upload-model') || pathname.startsWith('/api/projects/import-bundle');
+    const maxUploadMb = Math.max(1, Number(process.env.NASEER_PROXY_MAX_UPLOAD_MB || process.env.NASEER_MAX_UPLOAD_MB || 260));
+    const maxBodyMb = Math.max(1, Number(process.env.NASEER_PROXY_MAX_BODY_MB || 32));
+    const maxProxyBytes = (isLargeUploadRoute ? maxUploadMb : maxBodyMb) * 1024 * 1024;
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
+      const declaredLen = Number(req.headers['content-length'] || 0);
+      if (Number.isFinite(declaredLen) && declaredLen > maxProxyBytes) {
+        return res.status(413).json({
+          success: false,
+          code: 'PAYLOAD_TOO_LARGE',
+          error: `Request payload exceeds gateway limit (${isLargeUploadRoute ? maxUploadMb : maxBodyMb} MB).`,
+        });
+      }
       const chunks: Buffer[] = [];
-      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      let totalBytes = 0;
+      for await (const chunk of req) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.byteLength;
+        if (totalBytes > maxProxyBytes) {
+          return res.status(413).json({
+            success: false,
+            code: 'PAYLOAD_TOO_LARGE',
+            error: `Request payload exceeds gateway limit (${isLargeUploadRoute ? maxUploadMb : maxBodyMb} MB).`,
+          });
+        }
+        chunks.push(buf);
+      }
       if (chunks.length > 0) body = Buffer.concat(chunks);
     }
 
@@ -175,7 +208,32 @@ async function proxyToFastApi(req: Request, res: Response) {
     upstream.headers.forEach((value, name) => {
       if (!HOP_BY_HOP_HEADERS.has(name.toLowerCase())) res.setHeader(name, value);
     });
-    return res.status(upstream.status).send(Buffer.from(await upstream.arrayBuffer()));
+    res.status(upstream.status);
+    if (!upstream.body || upstream.status === 204 || upstream.status === 304) {
+      res.end();
+      return;
+    }
+    const bodyReader = upstream.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await bodyReader.read();
+        if (done) break;
+        if (res.writableEnded || req.destroyed) {
+          await bodyReader.cancel().catch(() => {});
+          break;
+        }
+        if (value && value.byteLength > 0) {
+          const ok = res.write(Buffer.from(value));
+          if (!ok) {
+            await new Promise<void>((resolve) => res.once('drain', resolve));
+          }
+        }
+      }
+    } finally {
+      bodyReader.releaseLock();
+      if (!res.writableEnded) res.end();
+    }
+    return;
   } catch (err: any) {
     req.off('close', handleClientClose);
     if (err?.name === 'AbortError' && (req.destroyed || res.writableEnded)) {
@@ -189,7 +247,7 @@ async function proxyToFastApi(req: Request, res: Response) {
     return res.status(502).json({
       success: false,
       code: 'PYTHON_SOLVER_UNREACHABLE',
-      error: `تعذر الوصول إلى محرك المحاكاة في Docker على (${activeCloudUrl}): ${err?.message || String(err)}`,
+      error: `Unable to reach the Docker simulation engine at (${activeCloudUrl}): ${err?.message || String(err)}`,
     });
   }
 }
@@ -278,7 +336,7 @@ async function verifyEnterpriseRole(
   res: Response,
   requiredRole: 'viewer' | 'engineer' | 'admin',
 ): Promise<boolean> {
-  const isProd = process.env.NASEER_ENV === 'production';
+  const isProd = process.env.NASEER_ENV === 'production' || process.env.NODE_ENV === 'production';
   const authHeader = String(req.headers['authorization'] || '').trim();
   const headers: Record<string, string> = {};
   if (authHeader) {

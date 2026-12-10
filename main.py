@@ -145,14 +145,53 @@ app.add_middleware(
 )
 
 
+def _trusted_proxy_hosts() -> set[str]:
+    hosts = {"127.0.0.1", "::1", "localhost"}
+    raw = (os.getenv("NASEER_TRUSTED_PROXIES") or "").strip()
+    if raw:
+        for item in raw.split(","):
+            cleaned = item.strip()
+            if cleaned:
+                hosts.add(cleaned)
+    return hosts
+
+
+def _is_trusted_proxy_peer(host: str, trusted_entries: set[str]) -> bool:
+    import ipaddress as _ipaddress
+    h = (host or "").strip()
+    if not h:
+        return False
+    if h in trusted_entries:
+        return True
+    try:
+        ip_obj = _ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    for entry in trusted_entries:
+        if "/" not in entry:
+            continue
+        try:
+            if ip_obj in _ipaddress.ip_network(entry, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def _extract_client_ip(request: Request) -> str:
-    xff = (request.headers.get("x-forwarded-for") or "").strip()
-    if xff:
-        first_hop = xff.split(",")[0].strip()
-        if first_hop:
-            return first_hop[:64]
-    if request.client and request.client.host:
-        return str(request.client.host)[:64]
+    peer = str(request.client.host).strip()[:64] if (request.client and request.client.host) else ""
+    trusted = _trusted_proxy_hosts()
+    if peer and _is_trusted_proxy_peer(peer, trusted):
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            hops = [h.strip() for h in xff.split(",") if h.strip()]
+            for hop in reversed(hops):
+                if not _is_trusted_proxy_peer(hop, trusted):
+                    return hop[:64]
+            if hops:
+                return hops[0][:64]
+    if peer:
+        return peer
     return "local"
 
 
@@ -415,6 +454,32 @@ class SimulationRequest(BaseModel):
         if self.simulation_type == PhysicsType.CFD_COMPRESSIBLE:
             if self.pressure is None or self.pressure <= 0.0:
                 raise ValueError("Compressible CFD requires a strictly positive absolute pressure (Pa).")
+
+        if self.simulation_type in (PhysicsType.CFD_INCOMPRESSIBLE, PhysicsType.CHT_COUPLED, PhysicsType.MULTIPHASE_VOF):
+            fluid_props = self.fluid_properties if isinstance(self.fluid_properties, dict) else {}
+
+            def _is_positive(value: Any) -> bool:
+                return (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(value)
+                    and value > 0.0
+                )
+
+            missing_fluid: List[str] = []
+            if not (_is_positive(self.fluid_density) or _is_positive(fluid_props.get("density"))):
+                missing_fluid.append("fluid_density (kg/m3)")
+            if not (
+                _is_positive(self.dynamic_viscosity)
+                or _is_positive(fluid_props.get("dynamic_viscosity"))
+                or _is_positive(fluid_props.get("viscosity"))
+            ):
+                missing_fluid.append("dynamic_viscosity (Pa s)")
+            if missing_fluid:
+                raise ValueError(
+                    f"{self.simulation_type.value} requires explicit fluid properties: {', '.join(missing_fluid)}. "
+                    "Refusing to fall back to solid-material defaults."
+                )
         return self
 
     def to_solver_payload(self) -> dict:
@@ -453,11 +518,20 @@ class SimulationRequest(BaseModel):
         }
         payload["material"] = payload["material_properties"]
 
+        # Fluid solvers read these top-level keys as *fluid* properties (_compute_effective_fluid_props). The field
+        # defaults above are solid (steel) values, so for fluid types they are forwarded only when the caller set them.
+        if self.simulation_type in (PhysicsType.CFD_INCOMPRESSIBLE, PhysicsType.CFD_COMPRESSIBLE, PhysicsType.CHT_COUPLED, PhysicsType.MULTIPHASE_VOF):
+            for solid_default_key in ("density", "thermal_conductivity_k", "specific_heat"):
+                if solid_default_key not in self.model_fields_set:
+                    payload.pop(solid_default_key, None)
+
         fluid_props = dict(payload.get("fluid_properties") or {})
         if self.fluid_density is not None and self.fluid_density > 0:
             fluid_props.setdefault("density", self.fluid_density)
         if self.dynamic_viscosity is not None and self.dynamic_viscosity > 0:
             fluid_props.setdefault("viscosity", self.dynamic_viscosity)
+        if "dynamic_viscosity" not in fluid_props and "viscosity" in fluid_props:
+            fluid_props["dynamic_viscosity"] = fluid_props["viscosity"]
         if fluid_props:
             payload["fluid_properties"] = fluid_props
 
@@ -1182,34 +1256,60 @@ async def upload_model(http_request: Request, file: UploadFile = File(...), dire
         max_upload_mb = 250
     max_upload_bytes = max_upload_mb * 1024 * 1024
 
-    chunks = bytearray()
-    chunk_size = 1024 * 1024
-    while True:
-        chunk = await file.read(chunk_size)
-        if not chunk:
-            break
-        chunks.extend(chunk)
-        if len(chunks) > max_upload_bytes:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail={
-                    "success": False,
-                    "code": "UPLOAD_TOO_LARGE",
-                    "error": f"Uploaded file exceeds maximum allowed size of {max_upload_mb} MB.",
-                },
-            )
-    raw = bytes(chunks)
-    if not raw:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty")
-
     upload_dir = Path(os.getenv("NASEER_JOB_DIR", "/app/jobs" if Path("/app/jobs").exists() else "jobs")) / "uploads" / safe_ws
     upload_dir.mkdir(parents=True, exist_ok=True)
     safe_name = Path(file.filename or "model.stl").name
     stored_path = (upload_dir / f"{uuid.uuid4().hex[:10]}_{safe_name}").resolve()
     if not stored_path.is_relative_to(upload_dir.resolve()):
         raise HTTPException(status_code=400, detail="Invalid upload filename")
-    stored_path.write_bytes(raw)
 
+    remaining_quota: Optional[int] = None
+    if "project_store" in globals() and hasattr(project_store, "get_workspace_quota_status"):
+        try:
+            q_info = project_store.get_workspace_quota_status(ws_id)
+            if isinstance(q_info, dict) and q_info.get("remaining_bytes") is not None:
+                remaining_quota = int(q_info["remaining_bytes"])
+        except Exception:
+            remaining_quota = None
+
+    total_bytes = 0
+    chunk_size = 1024 * 1024
+    try:
+        with stored_path.open("wb") as out_fh:
+            while True:
+                chunk = await file.read(chunk_size)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_upload_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail={
+                            "success": False,
+                            "code": "UPLOAD_TOO_LARGE",
+                            "error": f"Uploaded file exceeds maximum allowed size of {max_upload_mb} MB.",
+                        },
+                    )
+                if remaining_quota is not None and total_bytes > remaining_quota:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail={
+                            "success": False,
+                            "code": "WORKSPACE_QUOTA_EXCEEDED",
+                            "error": f"Upload exceeds remaining workspace storage quota ({remaining_quota} bytes remaining).",
+                        },
+                    )
+                out_fh.write(chunk)
+        if total_bytes == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    except Exception:
+        try:
+            stored_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    raw = stored_path.read_bytes()
     parsed = await asyncio.to_thread(parse_engineering_file, raw, safe_name)
     return {
         "success": True,
@@ -1269,7 +1369,7 @@ async def run_simulation(request: SimulationRequest, http_request: Request):
             )
     else:
         direct_started = time.perf_counter()
-        result = execute_simulation(payload)
+        result = await asyncio.to_thread(execute_simulation, payload)
         direct_wall = max(0.0, time.perf_counter() - direct_started)
         security_service.record_audit(
             actor_email=actor["email"],
@@ -2040,7 +2140,7 @@ async def apply_job_diagnostic_fix(
         "workspace_id": ws_id,
         "actor_email": actor["email"],
     }
-    _validate_request_cad_paths(merged_payload)
+    _validate_request_cad_paths(merged_payload, workspace_id=ws_id)
     physics_type = classify_physics(merged_payload)
     merged_payload["physics_type"] = physics_type
 
@@ -3116,7 +3216,7 @@ def bootstrap_enterprise_admin(body: AdminBootstrapRequest, http_request: Reques
 
 @app.post("/api/enterprise/auth/login")
 def login_enterprise_user(body: LoginRequest, http_request: Request):
-    client_ip = http_request.client.host if http_request.client else "local"
+    client_ip = _extract_client_ip(http_request)
     user, token = security_service.authenticate(body.email, body.password, ip_address=client_ip)
     return {"success": True, "user": user, "access_token": token, "token_type": "bearer"}
 
@@ -4031,7 +4131,7 @@ def verify_surrogate_point_on_solver(
             merged_payload[mapped_key] = fval
     merged_payload["parameters"] = dict(query_params)
 
-    _validate_request_cad_paths(merged_payload)
+    _validate_request_cad_paths(merged_payload, workspace_id=ws_id)
     physics_type = classify_physics(merged_payload)
     merged_payload["physics_type"] = physics_type
     task_id = str(uuid.uuid4())
@@ -4201,7 +4301,7 @@ def create_and_run_optimization_study(body: OptimizationStudyCreateRequest, http
 
     base_payload = dict(body.base_payload) if isinstance(body.base_payload, dict) else {}
     if base_payload:
-        _validate_request_cad_paths(base_payload)
+        _validate_request_cad_paths(base_payload, workspace_id=ws_id)
 
     if body.mode == "surrogate_guided":
         study = optimization_service.create_study(
@@ -4425,7 +4525,7 @@ def verify_best_optimization_trial(study_id: str, body: VerifyBestTrialRequest, 
             merged_payload[mapped] = fval
     merged_payload["parameters"] = dict(trial_params)
 
-    _validate_request_cad_paths(merged_payload)
+    _validate_request_cad_paths(merged_payload, workspace_id=ws_id)
     physics_type = classify_physics(merged_payload)
     merged_payload["physics_type"] = physics_type
     task_id = str(uuid.uuid4())

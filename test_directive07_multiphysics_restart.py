@@ -350,7 +350,6 @@ class TestDirective07CheckpointRestart(unittest.TestCase):
             with patch.dict(os.environ, {"OPENFOAM_CASE_ROOT": str(root)}), \
                  patch.object(universal_dispatcher.shutil, "which", side_effect=lambda name, path=None: f"/usr/bin/{name}" if name == "simpleFoam" else None), \
                  patch.object(universal_dispatcher, "_run_streaming_command", side_effect=_fake_stream), \
-                 patch.object(universal_dispatcher, "verify_openfoam_convergence", return_value=None), \
                  patch.object(universal_dispatcher, "compute_openfoam_metrics", return_value={}):
                 res = universal_dispatcher.resume_openfoam_case(
                     str(parent),
