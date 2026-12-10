@@ -20,6 +20,30 @@ import json
 import math
 import os
 import sqlite3
+
+class _ClosingSQLiteConnection(sqlite3.Connection):
+    """SQLite connection that commits/rolls back AND closes the OS handle on `with` exit."""
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+
+
+def _open_hardened_sqlite(db_path: str, *, foreign_keys: bool = False) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), timeout=30.0, factory=_ClosingSQLiteConnection)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA busy_timeout = 30000;")
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        if foreign_keys:
+            conn.execute("PRAGMA foreign_keys = ON;")
+    except sqlite3.DatabaseError:
+        pass
+    return conn
+
 import time
 import uuid
 from datetime import datetime, timezone
@@ -1261,9 +1285,7 @@ class PhysicsAISurrogateService:
 
     def _sqlite_conn(self) -> sqlite3.Connection:
         assert self._sqlite_path is not None
-        conn = sqlite3.connect(str(self._sqlite_path))
-        conn.row_factory = sqlite3.Row
-        return conn
+        return _open_hardened_sqlite(str(self._sqlite_path), foreign_keys=False)
 
     def _init_sqlite_schema(self) -> None:
         with self._sqlite_conn() as conn:

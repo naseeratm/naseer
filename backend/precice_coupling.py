@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import os
+import signal
 import re
 import shutil
 import subprocess
@@ -927,13 +928,52 @@ def run_precice_coupled_simulation(
     timeout_sec = int(data.get("timeout_seconds") or 300)
     started = time.monotonic()
 
+    def _kill_participant_group(proc: subprocess.Popen, grace_sec: float = 5.0) -> None:
+        if proc.poll() is not None:
+            return
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGTERM)
+            else:
+                proc.terminate()
+        except ProcessLookupError:
+            return
+        except OSError:
+            try:
+                proc.terminate()
+            except OSError:
+                return
+        try:
+            proc.wait(timeout=grace_sec)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except (ProcessLookupError, OSError):
+            pass
+        try:
+            proc.wait(timeout=grace_sec)
+        except subprocess.TimeoutExpired:
+            pass
+
     with fluid_log_path.open("w", encoding="utf-8") as f_out, solid_log_path.open("w", encoding="utf-8") as s_out:
-        p_fluid = subprocess.Popen([pimple_bin], cwd=fluid_dir, stdout=f_out, stderr=subprocess.STDOUT)
+        p_fluid = subprocess.Popen(
+            [pimple_bin],
+            cwd=fluid_dir,
+            stdout=f_out,
+            stderr=subprocess.STDOUT,
+            start_new_session=(os.name == "posix"),
+        )
         p_solid = subprocess.Popen(
             [ccx_bin, "-i", "solid", "-precice-participant", "Solid"],
             cwd=solid_dir,
             stdout=s_out,
             stderr=subprocess.STDOUT,
+            start_new_session=(os.name == "posix"),
         )
         try:
             while True:
@@ -956,25 +996,19 @@ def run_precice_coupled_simulation(
                 if rc_f is not None and rc_s is not None:
                     break
                 if rc_f is not None and rc_f != 0:
-                    p_solid.terminate()
+                    _kill_participant_group(p_solid)
                     break
                 if rc_s is not None and rc_s != 0:
-                    p_fluid.terminate()
+                    _kill_participant_group(p_fluid)
                     break
                 if elapsed > timeout_sec:
-                    p_fluid.terminate()
-                    p_solid.terminate()
+                    _kill_participant_group(p_fluid)
+                    _kill_participant_group(p_solid)
                     raise TimeoutError(f"preCICE FSI co-simulation timed out after {timeout_sec}s.")
                 time.sleep(0.5)
         finally:
             for proc in (p_fluid, p_solid):
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait(timeout=5)
+                _kill_participant_group(proc)
 
     rc_f = p_fluid.returncode
     rc_s = p_solid.returncode

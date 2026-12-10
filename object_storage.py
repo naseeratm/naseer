@@ -407,18 +407,24 @@ class ObjectStorageService:
         return deleted
 
     def get_workspace_uploads_bytes(self, workspace_id: str) -> int:
-        """Compute real bytes stored under workspaces/{workspace_id}/uploads/ (excluding project revision backups)."""
+        """Compute real bytes stored under workspace upload directories (archive tree + job uploads tree)."""
         ws = (workspace_id or "").strip()
         if not ws or not SAFE_WORKSPACE_ID_PATTERN.match(ws) or ws in {".", ".."}:
             return 0
-        uploads_dir = (self.local_archive_dir / "workspaces" / ws / "uploads").resolve()
-        if not uploads_dir.is_relative_to(self.local_archive_dir) or not uploads_dir.is_dir():
-            return 0
+        candidate_dirs: List[Path] = []
+        archive_uploads = (self.local_archive_dir / "workspaces" / ws / "uploads").resolve()
+        if archive_uploads.is_relative_to(self.local_archive_dir) and archive_uploads.is_dir():
+            candidate_dirs.append(archive_uploads)
+        job_root = Path(os.getenv("NASEER_JOB_DIR", "/app/jobs" if Path("/app/jobs").exists() else "jobs")).resolve()
+        job_uploads = (job_root / "uploads" / ws).resolve()
+        if job_uploads.is_relative_to(job_root) and job_uploads.is_dir() and job_uploads not in candidate_dirs:
+            candidate_dirs.append(job_uploads)
         total = 0
-        for item in uploads_dir.rglob("*"):
-            try:
-                if item.is_file() and not item.is_symlink():
-                    total += item.stat().st_size
-            except OSError:
-                continue
+        for udir in candidate_dirs:
+            for item in udir.rglob("*"):
+                try:
+                    if item.is_file() and not item.is_symlink():
+                        total += item.stat().st_size
+                except OSError:
+                    continue
         return total

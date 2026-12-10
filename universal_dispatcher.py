@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -485,13 +486,22 @@ def _run_streaming_command(
         bufsize=1,
         start_new_session=(os.name == "posix"),
     )
-    lines: List[str] = []
+    lines: deque[str] = deque(maxlen=4000)
     live_residuals: Dict[str, Dict[str, List[float]]] = {}
     live_courant: Optional[Dict[str, Any]] = None
     current_iter = 0
     current_time = 0.0
     last_emit = started_mono
     deadline = started_mono + float(timeout)
+    timed_out = threading.Event()
+
+    def _watchdog_kill() -> None:
+        timed_out.set()
+        _terminate_process_group(proc)
+
+    watchdog = threading.Timer(max(0.05, float(timeout)), _watchdog_kill)
+    watchdog.daemon = True
+    watchdog.start()
 
     re_time = re.compile(r"^\s*Time\s*=\s*([0-9.eE+-]+)")
     re_res = re.compile(r"Solving for\s+([A-Za-z_][\w.]*).*?Initial residual\s*=\s*([^\s,]+)", re.I)
@@ -502,9 +512,9 @@ def _run_streaming_command(
     try:
         assert proc.stdout is not None
         for raw_line in proc.stdout:
-            if time.monotonic() > deadline:
+            if timed_out.is_set() or time.monotonic() > deadline:
                 _terminate_process_group(proc)
-                raise subprocess.TimeoutExpired(command, timeout, output="".join(lines[-200:]))
+                raise subprocess.TimeoutExpired(command, timeout, output="\n".join(list(lines)[-200:]))
             line = raw_line.rstrip("\r\n")
             lines.append(line)
             if log_file is not None:
@@ -585,7 +595,7 @@ def _run_streaming_command(
                     live_tel["solver_binary"] = Path(command[0]).name
                     cb_payload: Dict[str, Any] = {
                         "progress": max(35, min(95, pct)),
-                        "logs": lines[-140:],
+                        "logs": list(lines)[-140:],
                         "residuals": live_residuals,
                         "current_iteration": current_iter,
                         "status_message": f"{Path(command[0]).name}: iter {current_iter}" if current_iter > 0 else f"Running {Path(command[0]).name}",
@@ -605,7 +615,7 @@ def _run_streaming_command(
                 live_tel["solver_binary"] = Path(command[0]).name
                 cb_payload = {
                     "progress": 95,
-                    "logs": lines[-140:],
+                    "logs": list(lines)[-140:],
                     "residuals": live_residuals,
                     "current_iteration": current_iter,
                     "status_message": f"{Path(command[0]).name}: iter {current_iter}" if current_iter > 0 else f"Completed {Path(command[0]).name}",
@@ -617,8 +627,15 @@ def _run_streaming_command(
             except Exception:
                 pass
 
-        returncode = proc.wait(timeout=max(5, int(deadline - time.monotonic())))
+        if timed_out.is_set():
+            _terminate_process_group(proc)
+            raise subprocess.TimeoutExpired(command, timeout, output="\n".join(list(lines)[-200:]))
+        returncode = proc.wait(timeout=max(1, int(deadline - time.monotonic()) + 1))
+        watchdog.cancel()
+        if timed_out.is_set():
+            raise subprocess.TimeoutExpired(command, timeout, output="\n".join(list(lines)[-200:]))
     except BaseException:
+        watchdog.cancel()
         _terminate_process_group(proc)
         raise
     finally:
@@ -1298,10 +1315,38 @@ def _extract_upload_path_content(data: Mapping[str, Any]) -> Tuple[Optional[byte
         except Exception:
             pass
     upload_path = data.get("uploaded_file_path")
-    if isinstance(upload_path, str) and upload_path.strip() and Path(upload_path).is_file():
-        p = Path(upload_path)
+    if isinstance(upload_path, str) and upload_path.strip():
+        p = _resolve_confined_worker_upload_path(upload_path.strip(), workspace_id=data.get("workspace_id"))
         return p.read_bytes(), p.name
     return None, (filename or None)
+
+
+_DISALLOWED_WORKER_UPLOAD_SUFFIXES = {".db", ".sqlite", ".sqlite3", ".env", ".pem", ".key", ".p12"}
+
+
+def _resolve_confined_worker_upload_path(raw_path: str, workspace_id: Optional[Any] = None) -> Path:
+    """Worker-side defense-in-depth confinement for uploaded_file_path."""
+    p = Path(raw_path).resolve()
+    allowed_roots = [
+        Path(r).resolve()
+        for r in (os.getenv("NASEER_JOB_DIR"), "/app/jobs", "/shared_jobs", str(Path.cwd() / "jobs"))
+        if r
+    ]
+    matched = next((root for root in allowed_roots if p != root and p.is_relative_to(root)), None)
+    if matched is None:
+        raise ValueError(f"uploaded_file_path '{raw_path}' lies outside allowed job storage.")
+    if p.suffix.lower() in _DISALLOWED_WORKER_UPLOAD_SUFFIXES or p.name.startswith(".env"):
+        raise ValueError(f"uploaded_file_path '{p.name}' references a restricted file type.")
+    if isinstance(workspace_id, str) and workspace_id.strip():
+        safe_ws = re.sub(r"[^A-Za-z0-9_.-]+", "_", workspace_id.strip())
+        uploads_root = (matched / "uploads").resolve()
+        if p.is_relative_to(uploads_root):
+            own_ws_root = (uploads_root / safe_ws).resolve()
+            if not p.is_relative_to(own_ws_root):
+                raise ValueError(f"uploaded_file_path does not belong to workspace '{safe_ws}'.")
+    if not p.is_file():
+        raise ValueError(f"uploaded_file_path '{raw_path}' does not exist.")
+    return p
 
 
 def classify_and_route_simulation(input_data: Mapping[str, Any]) -> PhysicsResult:
@@ -4724,9 +4769,34 @@ def call_openfoam_compressible_solver(data: Mapping[str, Any]) -> PhysicsResult:
 
 
 def _ccx_id_lines(ids) -> str:
-    """CalculiX allows at most 16 entries per data line."""
-    ids = [str(i) for i in ids]
-    return "".join(",".join(ids[start:start + 16]) + "\n" for start in range(0, len(ids), 16))
+    """CalculiX allows at most 16 positive integer IDs per data line (blocks keyword/newline injection)."""
+    clean_ids: List[str] = []
+    for entry in ids:
+        if isinstance(entry, bool):
+            raise ValueError(f"Invalid CalculiX entity ID: {entry!r}")
+        if isinstance(entry, str) and not re.fullmatch(r"\s*\d+\s*", entry):
+            raise ValueError(f"Invalid CalculiX entity ID (non-integer or injected content): {entry!r}")
+        try:
+            val = int(entry)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid CalculiX entity ID: {entry!r}") from exc
+        if val <= 0:
+            raise ValueError(f"CalculiX entity ID must be positive, got {val}")
+        clean_ids.append(str(val))
+    return "".join(",".join(clean_ids[start:start + 16]) + "\n" for start in range(0, len(clean_ids), 16))
+
+
+_FORBIDDEN_CCX_DIRECTIVES_RE = re.compile(
+    r"^\s*\*\s*(INCLUDE|SYSTEM|RESTART|SUBMODEL|USER\s+MATERIAL|USER\s+ELEMENT)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _validate_calculix_inp_deck(raw_inp: str) -> None:
+    """Reject dangerous CalculiX keywords that read arbitrary files or execute host commands."""
+    m = _FORBIDDEN_CCX_DIRECTIVES_RE.search(raw_inp)
+    if m:
+        raise ValueError(f"Forbidden CalculiX directive '*{m.group(1).upper()}' in uploaded .inp deck.")
 
 
 def _ccx_elem_line(tup: Tuple[int, ...]) -> str:
@@ -5163,6 +5233,7 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
     # Mode A: Direct .inp execution when user uploaded an .inp deck
     raw_inp = data.get("inp_deck")
     if isinstance(raw_inp, str) and raw_inp.strip() and "*NODE" in raw_inp.upper():
+        _validate_calculix_inp_deck(raw_inp)
         inp.write_text(raw_inp, encoding="utf-8")
         try:
             proc = subprocess.run([ccx, "model"], cwd=case_dir, env=ccx_env, text=True, capture_output=True, timeout=180, check=True)

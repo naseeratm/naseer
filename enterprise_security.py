@@ -26,6 +26,30 @@ import os
 import re
 import secrets
 import sqlite3
+
+class _ClosingSQLiteConnection(sqlite3.Connection):
+    """SQLite connection that commits/rolls back AND closes the OS handle on `with` exit."""
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+
+
+def _open_hardened_sqlite(db_path: str, *, foreign_keys: bool = False) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), timeout=30.0, factory=_ClosingSQLiteConnection)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA busy_timeout = 30000;")
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        if foreign_keys:
+            conn.execute("PRAGMA foreign_keys = ON;")
+    except sqlite3.DatabaseError:
+        pass
+    return conn
+
 import threading
 import time
 import uuid
@@ -236,9 +260,7 @@ class EnterpriseSecurityService:
 
     def _sqlite_conn(self) -> sqlite3.Connection:
         assert self._sqlite_path is not None
-        conn = sqlite3.connect(str(self._sqlite_path))
-        conn.row_factory = sqlite3.Row
-        return conn
+        return _open_hardened_sqlite(str(self._sqlite_path), foreign_keys=False)
 
     def _init_sqlite_schema(self) -> None:
         with self._sqlite_conn() as conn:
@@ -570,7 +592,17 @@ class EnterpriseSecurityService:
         if len(password or "") < MIN_PASSWORD_LENGTH:
             raise SecurityError(422, f"Administrator password must be at least {MIN_PASSWORD_LENGTH} characters.")
 
+        is_prod_env = (
+            (os.getenv("NASEER_ENV") or "").strip().lower() == "production"
+            or (os.getenv("NODE_ENV") or "").strip().lower() == "production"
+        )
         required_passcode = (os.getenv("NASEER_ADMIN_PASSCODE") or "").strip()
+        if is_prod_env:
+            if not required_passcode or len(required_passcode) < 12 or _looks_like_placeholder_secret(required_passcode):
+                raise SecurityError(
+                    403,
+                    "NASEER_ADMIN_PASSCODE must be configured with a strong non-placeholder secret in production before bootstrapping an administrator.",
+                )
         if required_passcode:
             supplied = (admin_passcode or "").strip()
             if not hmac.compare_digest(supplied.encode("utf-8"), required_passcode.encode("utf-8")):
@@ -580,62 +612,92 @@ class EnterpriseSecurityService:
         user_id = f"usr-{uuid.uuid4().hex[:12]}"
         now = _utcnow()
 
-        if self._use_sqlalchemy:
-            with self.SessionLocal() as session:
-                existing_count = int(session.execute(select(func.count(User.id))).scalar_one() or 0)
-                if existing_count > 0:
-                    raise SecurityError(
-                        409,
-                        "Administrator bootstrap is permanently locked because an account already exists.",
+        bootstrap_lock = getattr(self, "_bootstrap_lock", None)
+        if bootstrap_lock is None:
+            bootstrap_lock = threading.Lock()
+            self._bootstrap_lock = bootstrap_lock
+
+        with bootstrap_lock:
+            if self._use_sqlalchemy:
+                with self.SessionLocal() as session:
+                    existing_count = int(session.execute(select(func.count(User.id))).scalar_one() or 0)
+                    if existing_count > 0:
+                        raise SecurityError(
+                            409,
+                            "Administrator bootstrap is permanently locked because an account already exists.",
+                        )
+                    ws = session.execute(select(Workspace).where(Workspace.slug == "default")).scalar_one_or_none()
+                    if ws is None:
+                        ws = Workspace(id="ws-default", name=workspace_name.strip() or "NASEER Organization", slug="default")
+                        session.add(ws)
+                    elif workspace_name.strip():
+                        ws.name = workspace_name.strip()[:128]
+                    user = User(
+                        id=user_id,
+                        email=normalized_email,
+                        full_name=clean_name[:128],
+                        role="admin",
+                        workspace_id=ws.id,
+                        password_hash=pw_hash,
+                        is_active=True,
+                        created_at=now,
                     )
-                ws = session.execute(select(Workspace).where(Workspace.slug == "default")).scalar_one_or_none()
-                if ws is None:
-                    ws = Workspace(id="ws-default", name=workspace_name.strip() or "NASEER Organization", slug="default")
-                    session.add(ws)
-                elif workspace_name.strip():
-                    ws.name = workspace_name.strip()[:128]
-                user = User(
-                    id=user_id,
-                    email=normalized_email,
-                    full_name=clean_name[:128],
-                    role="admin",
-                    workspace_id=ws.id,
-                    password_hash=pw_hash,
-                    is_active=True,
-                    created_at=now,
-                )
-                session.add(user)
-                session.commit()
-                user_dict = _serialize_user_dict(
-                    user_id=user.id,
-                    email=user.email,
-                    full_name=user.full_name,
-                    role=user.role,
-                    workspace_id=user.workspace_id,
-                    is_active=user.is_active,
-                    created_at=user.created_at,
-                )
-        else:
-            with self._sqlite_conn() as conn:
-                existing_count = int(conn.execute("SELECT COUNT(id) FROM cae_users").fetchone()[0])
-                if existing_count > 0:
-                    raise SecurityError(
-                        409,
-                        "Administrator bootstrap is permanently locked because an account already exists.",
+                    session.add(user)
+                    session.commit()
+                    user_dict = _serialize_user_dict(
+                        user_id=user.id,
+                        email=user.email,
+                        full_name=user.full_name,
+                        role=user.role,
+                        workspace_id=user.workspace_id,
+                        is_active=user.is_active,
+                        created_at=user.created_at,
                     )
-                if workspace_name.strip():
-                    conn.execute(
-                        "UPDATE cae_workspaces SET name = ? WHERE slug = ?",
-                        (workspace_name.strip()[:128], "default"),
-                    )
+            else:
                 ws_id = self._ensure_default_workspace()
-                conn.execute(
-                    """
-                    INSERT INTO cae_users (id, email, full_name, role, workspace_id, password_hash, is_active, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (user_id, normalized_email, clean_name[:128], "admin", ws_id, pw_hash, 1, now.isoformat()),
-                )
+                conn = self._sqlite_conn()
+                conn.isolation_level = None
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    existing_count = int(conn.execute("SELECT COUNT(id) FROM cae_users").fetchone()[0])
+                    if existing_count > 0:
+                        conn.execute("ROLLBACK")
+                        raise SecurityError(
+                            409,
+                            "Administrator bootstrap is permanently locked because an account already exists.",
+                        )
+                    if workspace_name.strip():
+                        conn.execute(
+                            "UPDATE cae_workspaces SET name = ? WHERE slug = ?",
+                            (workspace_name.strip()[:128], "default"),
+                        )
+                    conn.execute(
+                        """
+                        INSERT INTO cae_users (id, email, full_name, role, workspace_id, password_hash, is_active, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (user_id, normalized_email, clean_name[:128], "admin", ws_id, pw_hash, 1, now.isoformat()),
+                    )
+                    conn.execute("COMMIT")
+                except SecurityError:
+                    raise
+                except sqlite3.IntegrityError as exc:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                    raise SecurityError(
+                        409,
+                        "Administrator bootstrap is permanently locked because an account already exists.",
+                    ) from exc
+                except Exception:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                    raise
+                finally:
+                    conn.close()
                 user_dict = _serialize_user_dict(
                     user_id=user_id,
                     email=normalized_email,

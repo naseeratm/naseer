@@ -522,11 +522,24 @@ class EngineeringFileParser:
         archive_tree = []
 
         try:
+            max_entries = 500
+            max_member_bytes = 25 * 1024 * 1024
+            max_total_bytes = 100 * 1024 * 1024
+            total_read_bytes = 0
             with zipfile.ZipFile(file_path, "r") as zf:
                 file_list = zf.infolist()
+                if len(file_list) > max_entries:
+                    raise ValueError(f"Archive contains {len(file_list)} entries, exceeding limit of {max_entries}.")
                 for member in file_list:
+                    norm_name = member.filename.replace("\\", "/")
+                    parts = [pt for pt in norm_name.split("/") if pt]
+                    is_symlink = ((member.external_attr >> 16) & 0o170000) == 0o120000
+                    if is_symlink or norm_name.startswith("/") or ".." in parts or (len(norm_name) >= 2 and norm_name[1] == ":"):
+                        raise ValueError(f"Unsafe archive member rejected: {member.filename!r}")
                     if member.is_dir():
                         continue
+                    if member.file_size > max_member_bytes:
+                        raise ValueError(f"Archive member '{member.filename}' exceeds {max_member_bytes} byte limit.")
                     m_ext = os.path.splitext(member.filename)[1].lower()
                     archive_tree.append({
                         "path": member.filename,
@@ -534,13 +547,17 @@ class EngineeringFileParser:
                         "extension": m_ext
                     })
 
-                    # معالجة فورية لأهم 10 ملفات أساسية داخل الأرشيف
-                    if m_ext in self.supported_mesh_extensions or m_ext in self.supported_macro_extensions:
+                    if len(extracted_files) < 10 and (m_ext in self.supported_mesh_extensions or m_ext in self.supported_macro_extensions):
+                        with zf.open(member) as f_entry:
+                            sub_content = f_entry.read(max_member_bytes + 1)
+                        if len(sub_content) > max_member_bytes:
+                            raise ValueError(f"Archive member '{member.filename}' exceeded decompressed size cap.")
+                        total_read_bytes += len(sub_content)
+                        if total_read_bytes > max_total_bytes:
+                            raise ValueError(f"Archive total decompressed size exceeded {max_total_bytes} bytes.")
                         try:
-                            with zf.open(member) as f_entry:
-                                sub_content = f_entry.read()
-                                sub_parsed = self.parse_file(sub_content, os.path.basename(member.filename))
-                                extracted_files.append(sub_parsed)
+                            sub_parsed = self.parse_file(sub_content, os.path.basename(member.filename))
+                            extracted_files.append(sub_parsed)
                         except Exception:
                             pass
 

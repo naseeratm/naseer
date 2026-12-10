@@ -145,14 +145,31 @@ app.add_middleware(
 )
 
 
+def _trusted_proxy_hosts() -> set[str]:
+    hosts = {"127.0.0.1", "::1", "localhost"}
+    raw = (os.getenv("NASEER_TRUSTED_PROXIES") or "").strip()
+    if raw:
+        for item in raw.split(","):
+            cleaned = item.strip()
+            if cleaned:
+                hosts.add(cleaned)
+    return hosts
+
+
 def _extract_client_ip(request: Request) -> str:
-    xff = (request.headers.get("x-forwarded-for") or "").strip()
-    if xff:
-        first_hop = xff.split(",")[0].strip()
-        if first_hop:
-            return first_hop[:64]
-    if request.client and request.client.host:
-        return str(request.client.host)[:64]
+    peer = str(request.client.host).strip()[:64] if (request.client and request.client.host) else ""
+    trusted = _trusted_proxy_hosts()
+    if peer and peer in trusted:
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            hops = [h.strip() for h in xff.split(",") if h.strip()]
+            for hop in reversed(hops):
+                if hop not in trusted:
+                    return hop[:64]
+            if hops:
+                return hops[0][:64]
+    if peer:
+        return peer
     return "local"
 
 
@@ -1217,34 +1234,60 @@ async def upload_model(http_request: Request, file: UploadFile = File(...), dire
         max_upload_mb = 250
     max_upload_bytes = max_upload_mb * 1024 * 1024
 
-    chunks = bytearray()
-    chunk_size = 1024 * 1024
-    while True:
-        chunk = await file.read(chunk_size)
-        if not chunk:
-            break
-        chunks.extend(chunk)
-        if len(chunks) > max_upload_bytes:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail={
-                    "success": False,
-                    "code": "UPLOAD_TOO_LARGE",
-                    "error": f"Uploaded file exceeds maximum allowed size of {max_upload_mb} MB.",
-                },
-            )
-    raw = bytes(chunks)
-    if not raw:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty")
-
     upload_dir = Path(os.getenv("NASEER_JOB_DIR", "/app/jobs" if Path("/app/jobs").exists() else "jobs")) / "uploads" / safe_ws
     upload_dir.mkdir(parents=True, exist_ok=True)
     safe_name = Path(file.filename or "model.stl").name
     stored_path = (upload_dir / f"{uuid.uuid4().hex[:10]}_{safe_name}").resolve()
     if not stored_path.is_relative_to(upload_dir.resolve()):
         raise HTTPException(status_code=400, detail="Invalid upload filename")
-    stored_path.write_bytes(raw)
 
+    remaining_quota: Optional[int] = None
+    if "project_store" in globals() and hasattr(project_store, "get_workspace_quota_status"):
+        try:
+            q_info = project_store.get_workspace_quota_status(ws_id)
+            if isinstance(q_info, dict) and q_info.get("remaining_bytes") is not None:
+                remaining_quota = int(q_info["remaining_bytes"])
+        except Exception:
+            remaining_quota = None
+
+    total_bytes = 0
+    chunk_size = 1024 * 1024
+    try:
+        with stored_path.open("wb") as out_fh:
+            while True:
+                chunk = await file.read(chunk_size)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_upload_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail={
+                            "success": False,
+                            "code": "UPLOAD_TOO_LARGE",
+                            "error": f"Uploaded file exceeds maximum allowed size of {max_upload_mb} MB.",
+                        },
+                    )
+                if remaining_quota is not None and total_bytes > remaining_quota:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail={
+                            "success": False,
+                            "code": "WORKSPACE_QUOTA_EXCEEDED",
+                            "error": f"Upload exceeds remaining workspace storage quota ({remaining_quota} bytes remaining).",
+                        },
+                    )
+                out_fh.write(chunk)
+        if total_bytes == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    except Exception:
+        try:
+            stored_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    raw = stored_path.read_bytes()
     parsed = await asyncio.to_thread(parse_engineering_file, raw, safe_name)
     return {
         "success": True,
@@ -2075,7 +2118,7 @@ async def apply_job_diagnostic_fix(
         "workspace_id": ws_id,
         "actor_email": actor["email"],
     }
-    _validate_request_cad_paths(merged_payload)
+    _validate_request_cad_paths(merged_payload, workspace_id=ws_id)
     physics_type = classify_physics(merged_payload)
     merged_payload["physics_type"] = physics_type
 
@@ -3151,7 +3194,7 @@ def bootstrap_enterprise_admin(body: AdminBootstrapRequest, http_request: Reques
 
 @app.post("/api/enterprise/auth/login")
 def login_enterprise_user(body: LoginRequest, http_request: Request):
-    client_ip = http_request.client.host if http_request.client else "local"
+    client_ip = _extract_client_ip(http_request)
     user, token = security_service.authenticate(body.email, body.password, ip_address=client_ip)
     return {"success": True, "user": user, "access_token": token, "token_type": "bearer"}
 
@@ -4066,7 +4109,7 @@ def verify_surrogate_point_on_solver(
             merged_payload[mapped_key] = fval
     merged_payload["parameters"] = dict(query_params)
 
-    _validate_request_cad_paths(merged_payload)
+    _validate_request_cad_paths(merged_payload, workspace_id=ws_id)
     physics_type = classify_physics(merged_payload)
     merged_payload["physics_type"] = physics_type
     task_id = str(uuid.uuid4())
@@ -4236,7 +4279,7 @@ def create_and_run_optimization_study(body: OptimizationStudyCreateRequest, http
 
     base_payload = dict(body.base_payload) if isinstance(body.base_payload, dict) else {}
     if base_payload:
-        _validate_request_cad_paths(base_payload)
+        _validate_request_cad_paths(base_payload, workspace_id=ws_id)
 
     if body.mode == "surrogate_guided":
         study = optimization_service.create_study(
@@ -4460,7 +4503,7 @@ def verify_best_optimization_trial(study_id: str, body: VerifyBestTrialRequest, 
             merged_payload[mapped] = fval
     merged_payload["parameters"] = dict(trial_params)
 
-    _validate_request_cad_paths(merged_payload)
+    _validate_request_cad_paths(merged_payload, workspace_id=ws_id)
     physics_type = classify_physics(merged_payload)
     merged_payload["physics_type"] = physics_type
     task_id = str(uuid.uuid4())
