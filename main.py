@@ -433,7 +433,7 @@ class SimulationRequest(BaseModel):
             if self.pressure is None or self.pressure <= 0.0:
                 raise ValueError("Compressible CFD requires a strictly positive absolute pressure (Pa).")
 
-        if self.simulation_type in (PhysicsType.CFD_INCOMPRESSIBLE, PhysicsType.CHT_COUPLED):
+        if self.simulation_type in (PhysicsType.CFD_INCOMPRESSIBLE, PhysicsType.CHT_COUPLED, PhysicsType.MULTIPHASE_VOF):
             fluid_props = self.fluid_properties if isinstance(self.fluid_properties, dict) else {}
 
             def _is_positive(value: Any) -> bool:
@@ -498,7 +498,7 @@ class SimulationRequest(BaseModel):
 
         # Fluid solvers read these top-level keys as *fluid* properties (_compute_effective_fluid_props). The field
         # defaults above are solid (steel) values, so for fluid types they are forwarded only when the caller set them.
-        if self.simulation_type in (PhysicsType.CFD_INCOMPRESSIBLE, PhysicsType.CFD_COMPRESSIBLE, PhysicsType.CHT_COUPLED):
+        if self.simulation_type in (PhysicsType.CFD_INCOMPRESSIBLE, PhysicsType.CFD_COMPRESSIBLE, PhysicsType.CHT_COUPLED, PhysicsType.MULTIPHASE_VOF):
             for solid_default_key in ("density", "thermal_conductivity_k", "specific_heat"):
                 if solid_default_key not in self.model_fields_set:
                     payload.pop(solid_default_key, None)

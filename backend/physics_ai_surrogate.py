@@ -1487,11 +1487,10 @@ class PhysicsAISurrogateService:
                     excluded_by_quality_gate.append({"task_id": tid, "reason": gate_reason})
                     continue
 
-                # Prefer verified job payload/result values; fall back to sample dict for verified sweep keys
+                # Training targets MUST come strictly from verified solver job outputs (never client-supplied outputs)
                 item_params = item.get("parameters") if isinstance(item.get("parameters"), Mapping) else {}
-                item_outputs = item.get("outputs") if isinstance(item.get("outputs"), Mapping) else {}
                 merged_in = {**item_params, **extracted_in, **extracted_mq}
-                merged_out = {**item_outputs, **extracted_out}
+                merged_out = dict(extracted_out)
 
                 x_vec: List[float] = []
                 for f in f_names:

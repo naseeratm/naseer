@@ -2597,17 +2597,11 @@ def preview_cad_geometry(data: Mapping[str, Any]) -> PhysicsResult:
             "filename": cad_filename,
             "dimensions": dims,
             "patches": patch_summary,
-            "vtk_data": {
-                "points": flat_coords[:180000],
-                "triangles": surface_triangles[:tri_cap],
-                "triangle_patches": triangle_patches[: tri_cap // 3],
-                "patches": patch_summary,
-                "scalars": {},
-                "active_field": "",
-                "bounds": {"min": bmin, "max": bmax},
-                "node_count": len(node_tags),
-                "triangle_count": len(surface_triangles) // 3,
-            },
+            "vtk_data": _build_capped_surface_vtk(
+                flat_coords, surface_triangles, triangle_patches,
+                patches=patch_summary, bounds={"min": bmin, "max": bmax},
+                total_nodes=len(node_tags), total_triangles=len(surface_triangles) // 3,
+            ),
         }
     finally:
         gmsh.finalize()
@@ -2913,17 +2907,11 @@ def call_gmsh_mesher(data: Mapping[str, Any]) -> PhysicsResult:
                 {"bin": "0.6-0.8", "count": bins[3]},
                 {"bin": "0.8-1.0", "count": bins[4]},
             ],
-            "vtk_data": {
-                "points": flat_coords[:180000],
-                "triangles": surface_triangles[:tri_cap],
-                "triangle_patches": triangle_patches[: tri_cap // 3],
-                "patches": detected_patches,
-                "scalars": {},
-                "active_field": "",
-                "bounds": bounds,
-                "node_count": len(node_tags),
-                "triangle_count": len(surface_triangles) // 3,
-            },
+            "vtk_data": _build_capped_surface_vtk(
+                flat_coords, surface_triangles, triangle_patches,
+                patches=detected_patches, bounds=bounds,
+                total_nodes=len(node_tags), total_triangles=len(surface_triangles) // 3,
+            ),
         }
     finally:
         gmsh.finalize()
@@ -4612,34 +4600,143 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
     return canonicalize_result(result, physics_type=physics_type, input_data=result["input"], solver="OpenFOAM")
 
 
+def _build_capped_surface_vtk(
+    flat_coords: List[float],
+    surface_triangles: List[int],
+    triangle_patches: List[int],
+    *,
+    patches: Any,
+    bounds: Any,
+    total_nodes: int,
+    total_triangles: int,
+    max_points: int = 60000,
+    max_tris: int = 120000,
+) -> Dict[str, Any]:
+    """Cap surface VTK mesh while remapping vertex indices so every triangle index stays in-bounds."""
+    n_pts = len(flat_coords) // 3
+    n_tri = len(surface_triangles) // 3
+    if n_pts <= max_points and n_tri <= max_tris:
+        return {
+            "points": flat_coords,
+            "triangles": surface_triangles,
+            "triangle_patches": triangle_patches,
+            "patches": patches,
+            "scalars": {},
+            "active_field": "",
+            "bounds": bounds,
+            "node_count": total_nodes,
+            "triangle_count": total_triangles,
+            "truncated": False,
+        }
+    remap: Dict[int, int] = {}
+    out_pts: List[float] = []
+    out_tris: List[int] = []
+    out_patches: List[int] = []
+    limit_tris = min(n_tri, max_tris)
+    for t_idx in range(limit_tris):
+        i0, i1, i2 = surface_triangles[3 * t_idx : 3 * t_idx + 3]
+        if not (0 <= i0 < n_pts and 0 <= i1 < n_pts and 0 <= i2 < n_pts):
+            continue
+        new_verts = sum(1 for v in (i0, i1, i2) if v not in remap)
+        if (len(remap) + new_verts) > max_points:
+            break
+        tri_mapped = []
+        for v in (i0, i1, i2):
+            nv = remap.get(v)
+            if nv is None:
+                nv = len(remap)
+                remap[v] = nv
+                out_pts.extend(flat_coords[3 * v : 3 * v + 3])
+            tri_mapped.append(nv)
+        out_tris.extend(tri_mapped)
+        if t_idx < len(triangle_patches):
+            out_patches.append(triangle_patches[t_idx])
+    return {
+        "points": out_pts,
+        "triangles": out_tris,
+        "triangle_patches": out_patches,
+        "patches": patches,
+        "scalars": {},
+        "active_field": "",
+        "bounds": bounds,
+        "node_count": total_nodes,
+        "triangle_count": total_triangles,
+        "truncated": True,
+    }
+
+
+def _assess_calculix_convergence(stdout: str, dat_exists: bool) -> Dict[str, Any]:
+    low = (stdout or "").lower()
+    if any(tok in low for tok in ("*error", "too many cutbacks", "no convergence", "divergence", "job failed", "factorization failed")):
+        return {"converged": False, "status": "diverged", "residuals": {}}
+    if dat_exists and "job finished" in low:
+        return {"converged": True, "status": "converged", "residuals": {}}
+    if dat_exists:
+        return {"converged": None, "status": "completed_unverified", "residuals": {}}
+    return {"converged": False, "status": "not_reported", "residuals": {}}
+
+
+def _assess_elmer_convergence(stdout: str) -> Dict[str, Any]:
+    low = (stdout or "").lower()
+    if any(tok in low for tok in ("error::", "did not converge", "not converged", "floating point exception")):
+        return {"converged": False, "status": "diverged", "residuals": {}}
+    if "elmer solver: all done" in low or "converged" in low:
+        return {"converged": True, "status": "converged", "residuals": {}}
+    return {"converged": None, "status": "not_reported", "residuals": {}}
+
+
 def _numbered_dat_rows(path: Path, heading_tokens: tuple[str, ...], column_count: int):
     if not path.exists():
         return []
-    rows = []
+    blocks: List[Tuple[Optional[float], List[Tuple[int, List[float]]]]] = []
+    cur_rows: Optional[List[Tuple[int, List[float]]]] = None
     active = False
+    time_re = re.compile(r"\btime\s+([0-9.eEdD+-]+)")
     for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw.strip().lower()
         if not line:
             continue
         if any(token in line for token in heading_tokens):
             active = True
+            mt = time_re.search(line)
+            t_val: Optional[float] = None
+            if mt:
+                try:
+                    t_val = float(mt.group(1).replace("d", "e"))
+                except ValueError:
+                    t_val = None
+            cur_rows = []
+            blocks.append((t_val, cur_rows))
             continue
         if any(token in line for token in ("displacements", "forces", "stresses", "strains", "temperatures", "heat flux", "eigenvalue", "buckling")):
             active = False
+            cur_rows = None
             continue
         if active and line.startswith("*"):
             active = False
+            cur_rows = None
             continue
-        if active and line:
+        if active and line and cur_rows is not None:
             fields = line.replace("d", "e").replace("D", "E").split()
             try:
                 identifier = int(float(fields[0]))
                 values = [float(value) for value in fields[-column_count:]]
                 if len(values) == column_count:
-                    rows.append((identifier, values))
+                    cur_rows.append((identifier, values))
             except (ValueError, IndexError):
                 continue
-    return rows
+    non_empty = [(t, r) for t, r in blocks if r]
+    if not non_empty:
+        return []
+    timed = [(t, r) for t, r in non_empty if t is not None]
+    if timed:
+        max_t = max(t for t, _ in timed)
+        merged: List[Tuple[int, List[float]]] = []
+        for t, r in timed:
+            if abs(t - max_t) <= 1e-12 * max(1.0, abs(max_t)):
+                merged.extend(r)
+        return merged
+    return non_empty[-1][1]
 
 
 def _parse_calculix_dat_displacements(path: Path) -> list[dict[str, Any]]:
@@ -5280,7 +5377,7 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
             "logs": proc.stdout.splitlines()[-100:],
             "vtk_data": vtk_payload,
             "units": {"displacement": "m", "stress": "Pa", "von_mises": "Pa", "temperature": "K"},
-            "convergence": {"converged": dat_path.exists(), "status": "completed" if dat_path.exists() else "not_reported", "residuals": {}},
+            "convergence": _assess_calculix_convergence(proc.stdout, dat_path.exists()),
         }, physics_type=physics_type, input_data={"mode": "direct_inp", "parallel_cores": requested_cores}, solver="CalculiX")
 
     is_thermal_only = physics_type in {"Thermal_Transient", "Thermal_Steady", "Thermal_Radiation"}
@@ -5818,11 +5915,15 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
                 loads = [data["force"]]
             for index, load in enumerate(loads):
                 if not isinstance(load, Mapping):
-                    continue
+                    raise ValueError(f"CalculiX load #{index} must be a mapping object, got {type(load).__name__}.")
                 components = load.get("components", load.get("force", [0, 0, 0]))
                 if isinstance(components, Mapping):
                     components = [components.get("x", 0), components.get("y", 0), components.get("z", 0)]
+                if not isinstance(components, (list, tuple)) or len(components) > 3:
+                    raise ValueError(f"CalculiX load #{index} components must be a 1..3-element vector.")
                 components = [float(v) for v in components]
+                if not all(math.isfinite(v) for v in components):
+                    raise ValueError(f"CalculiX load #{index} contains non-finite force component.")
                 ids = face_nodes(str(load["face"])) if load.get("face") else list(load.get("nodes", []))
                 if not ids:
                     raise ValueError(
@@ -5965,25 +6066,26 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
         node_temp_map = {t["node"]: t["temperature"] for t in temps}
         if not used_gmsh_cad and not used_twobody_contact:
             mid_k = nz // 2
-            slice_rows: List[List[float]] = []
-            for j in range(ny + 1):
-                row: List[float] = []
-                for i in range(nx + 1):
-                    nid = nodes[(i, j, mid_k)]
-                    t_val = node_temp_map.get(nid, 293.15)
-                    row.append(round(t_val - 273.15, 4))
-                slice_rows.append(row)
-            temp_matrix = slice_rows
-            center_temp_c = slice_rows[ny // 2][nx // 2]
-            t_l = sum(slice_rows[j][0] for j in range(ny + 1)) / (ny + 1)
-            t_r = sum(slice_rows[j][-1] for j in range(ny + 1)) / (ny + 1)
-            calc_heat_flux = round(k_cond * (t_l - t_r) / length, 3)
+            slice_complete = all(nodes[(i, j, mid_k)] in node_temp_map for j in range(ny + 1) for i in range(nx + 1))
+            if slice_complete:
+                slice_rows: List[List[float]] = []
+                for j in range(ny + 1):
+                    row: List[float] = []
+                    for i in range(nx + 1):
+                        t_val = node_temp_map[nodes[(i, j, mid_k)]]
+                        row.append(round(t_val - 273.15, 4))
+                    slice_rows.append(row)
+                temp_matrix = slice_rows
+                center_temp_c = slice_rows[ny // 2][nx // 2]
+                t_l = sum(slice_rows[j][0] for j in range(ny + 1)) / (ny + 1)
+                t_r = sum(slice_rows[j][-1] for j in range(ny + 1)) / (ny + 1)
+                calc_heat_flux = round(k_cond * (t_l - t_r) / length, 3)
         else:
-            left_nids = face_nodes("left")
-            right_nids = face_nodes("right")
-            if left_nids and right_nids:
-                t_l = sum(node_temp_map.get(n, 293.15) for n in left_nids) / len(left_nids)
-                t_r = sum(node_temp_map.get(n, 293.15) for n in right_nids) / len(right_nids)
+            left_vals = [node_temp_map[n] for n in face_nodes("left") if n in node_temp_map]
+            right_vals = [node_temp_map[n] for n in face_nodes("right") if n in node_temp_map]
+            if left_vals and right_vals:
+                t_l = sum(left_vals) / len(left_vals)
+                t_r = sum(right_vals) / len(right_vals)
                 calc_heat_flux = round(k_cond * (t_l - t_r) / length, 3)
 
     vtk_payload = _build_calculix_vtk_from_results(node_coords, elem_conn, disps, stresses, temps, frd_path=frd_path)
@@ -6050,7 +6152,7 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
         "input": {k: v for k, v in data.items() if k not in {"cad_stl_b64", "cad_file_b64", "inp_deck"}},
         "units": {"displacement": "m", "stress": "Pa", "reaction": "N", "von_mises": "Pa", "temperature": "degC" if temp_matrix is not None else "K"},
         "artifacts": {"input_deck": str(inp), "dat_output": str(dat_path), "case_directory": str(case_dir)},
-        "convergence": {"converged": dat_path.exists(), "status": "completed" if dat_path.exists() else "not_reported", "residuals": {}},
+        "convergence": _assess_calculix_convergence(proc.stdout, dat_path.exists()),
     }
     if "nusselt_number" in ccx_integrals:
         out["nusselt_number"] = ccx_integrals["nusselt_number"]
@@ -6861,7 +6963,7 @@ End
         "logs": (proc.stdout or "").splitlines()[-120:],
         "units": {"potential": "V", "electric_field": "V/m", "magnetic_flux": "T", "pressure": "Pa"},
         "artifacts": {"case_directory": str(case_dir), "sif": str(case_dir / "case.sif"), "log": str(case_dir / "solver.log")},
-        "convergence": {"converged": True, "status": "completed", "residuals": {}},
+        "convergence": _assess_elmer_convergence(proc.stdout or ""),
         "input": {k: v for k, v in data.items() if k not in {"cad_stl_b64", "cad_file_b64"}},
     }, physics_type=physics_type, input_data={"physics_type": physics_type, "mesh_size": mesh_size, "parallel_cores": actual_cores}, solver="ElmerFEM")
 

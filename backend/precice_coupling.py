@@ -23,6 +23,31 @@ from __future__ import annotations
 import math
 import os
 import signal
+
+
+def _assess_cht_convergence(log_text: str, residuals) -> dict:
+    import math as _math
+    low = (log_text or "").lower()
+    if any(tok in low for tok in ("foam fatal", "floating point exception", "nan", "sigfpe")):
+        return {"converged": False, "status": "diverged", "residuals": residuals}
+    if any(tok in low for tok in ("solution converged", "pimple: converged", "simple solution converged")):
+        return {"converged": True, "status": "converged", "residuals": residuals}
+    finals = []
+    if hasattr(residuals, "values"):
+        for entry in residuals.values():
+            vals = entry.get("values") if hasattr(entry, "get") else None
+            if isinstance(vals, list) and vals:
+                try:
+                    v = float(vals[-1])
+                    if _math.isfinite(v):
+                        finals.append(v)
+                except (TypeError, ValueError):
+                    pass
+    if finals and all(v <= 1e-3 for v in finals):
+        return {"converged": True, "status": "converged", "residuals": residuals}
+    if finals:
+        return {"converged": False, "status": "not_converged", "residuals": residuals}
+    return {"converged": None, "status": "not_reported", "residuals": residuals}
 import re
 import shutil
 import subprocess
@@ -1021,6 +1046,11 @@ def run_precice_coupled_simulation(
         )
 
     coupling_stats = parse_precice_iterations_log(fluid_dir / "precice-Fluid-iterations.log")
+    tw = int(coupling_stats.get("time_windows") or 0)
+    cw = int(coupling_stats.get("converged_windows") or 0)
+    if tw > 0 and cw < tw:
+        raise RuntimeError(f"preCICE 2-Way FSI coupling did not converge all time windows ({cw}/{tw} converged).")
+    fsi_conv = True if (tw > 0 and cw == tw) else None
     return {
         "status": "SOLVED_REALTIME",
         "solver": "preCICE v3 (pimpleFoam <-> ccx_preCICE)",
@@ -1029,6 +1059,7 @@ def run_precice_coupled_simulation(
         "coupling_mode": "FSI_2Way",
         "coupling_scheme": scheme,
         "coupling_convergence": coupling_stats,
+        "convergence": {"converged": fsi_conv, "status": "converged" if fsi_conv else "not_reported", "time_windows": tw, "converged_windows": cw},
         "logs": (fluid_log.splitlines()[-60:] + solid_log.splitlines()[-60:]),
     }
 
@@ -1148,17 +1179,21 @@ def run_openfoam_multiregion_cht(
     t_inlet = float(data.get("temperature") or 300.0)
     if t_inlet < 150.0:
         t_inlet += 273.15
-    t_solid_bottom = float(data.get("bc_bottom_temp") or data.get("bc_left_temp") or (t_inlet + 60.0))
+    raw_bottom = data.get("bc_bottom_temp")
+    if raw_bottom is None:
+        raw_bottom = data.get("bc_left_temp")
+    t_solid_bottom = float(raw_bottom) if raw_bottom is not None else (t_inlet + 60.0)
     if t_solid_bottom < 150.0:
         t_solid_bottom += 273.15
-    if abs(t_solid_bottom - t_inlet) < 1.0:
-        t_solid_bottom = t_inlet + 60.0
     heat_flux_val = data.get("heat_flux")
 
-    rho_f = float(data.get("fluid_density") or 1.18)
-    mu_f = float(data.get("dynamic_viscosity") or 1.85e-5)
-    cp_f = float(data.get("fluid_cp") or 1005.0)
-    k_f = float(data.get("fluid_k") or 0.026)
+    fp_raw = data.get("fluid_properties")
+    fp = fp_raw if hasattr(fp_raw, "get") else {}
+    rho_f = float(fp.get("density") if fp.get("density") is not None else (data.get("fluid_density") if data.get("fluid_density") is not None else 1.18))
+    mu_raw = fp.get("dynamic_viscosity") if fp.get("dynamic_viscosity") is not None else fp.get("viscosity")
+    mu_f = float(mu_raw if mu_raw is not None else (data.get("dynamic_viscosity") if data.get("dynamic_viscosity") is not None else 1.85e-5))
+    cp_f = float(fp.get("specific_heat") if fp.get("specific_heat") is not None else (data.get("fluid_cp") if data.get("fluid_cp") is not None else 1005.0))
+    k_f = float(fp.get("thermal_conductivity") if fp.get("thermal_conductivity") is not None else (data.get("fluid_k") if data.get("fluid_k") is not None else 0.026))
     pr_f = max(0.05, (cp_f * mu_f) / max(k_f, 1e-6))
 
     k_solid = float(data.get("solid_conductivity_k") or data.get("thermal_conductivity_k") or 50.0)
@@ -1290,7 +1325,8 @@ def run_openfoam_multiregion_cht(
         "simulationType laminar;\n",
         encoding="utf-8",
     )
-    grav_y = float(data.get("gravity_y") or -9.81) if bool(data.get("gravity_enabled")) else 0.0
+    raw_gy = data.get("gravity_y")
+    grav_y = (float(raw_gy) if raw_gy is not None else -9.81) if bool(data.get("gravity_enabled")) else 0.0
     (case_dir / "constant" / "fluid" / "g").write_text(
         'FoamFile { version 2.0; format ascii; class uniformDimensionedVectorField; object g; }\n'
         f"dimensions [0 1 -2 0 0 0 0];\nvalue (0 {grav_y:.8g} 0);\n",
@@ -1597,10 +1633,7 @@ def run_openfoam_multiregion_cht(
         "region_mesh_quality": region_mesh_quality,
         "mesh_quality": region_mesh_quality.get("fluid") or region_mesh_quality.get("solid"),
         "residuals": residuals,
-        "convergence": {
-            "converged": True,
-            "residuals": residuals,
-        },
+        "convergence": _assess_cht_convergence(full_log, residuals),
         "temperature": {
             "min": round(min(all_t), 4),
             "max": round(max(all_t), 4),

@@ -1460,21 +1460,26 @@ class DesignOptimizationService:
         if adjoint_result.get("initial_objective") is not None:
             outputs["initial_objective"] = adjoint_result["initial_objective"]
 
+        has_real_obj = final_obj is not None and math.isfinite(float(final_obj))
+        adj_conv_flag = adjoint_result.get("converged")
+        is_feasible = bool(has_real_obj and (adj_conv_flag is not False))
+        violation = 0.0 if is_feasible else 1.0
+        verified_flag = bool(has_real_obj and adjoint_result.get("case_directory"))
         tr = self._insert_trial(
             study_id=study_id,
             workspace_id=workspace_id,
             trial_number=1,
             parameters={k: v for k, v in cfg.items() if _to_finite_float(v) is not None},
             outputs=outputs,
-            objective_values={obj_metric: final_obj} if final_obj is not None else {},
-            feasible=True,
-            constraint_violation=0.0,
+            objective_values={obj_metric: final_obj} if has_real_obj else {},
+            feasible=is_feasible,
+            constraint_violation=violation,
             evaluation_source="adjoint_openfoam",
             linked_task_id=task_id,
-            verified_by_docker=True,
+            verified_by_docker=verified_flag,
             acquisition_value=None,
             duration_sec=_to_finite_float(adjoint_result.get("process_time")),
-            status="COMPLETED",
+            status="COMPLETED" if has_real_obj else "FAILED",
         )
         history = adjoint_result.get("objective_history") or []
         conv = [
@@ -1482,20 +1487,20 @@ class DesignOptimizationService:
                 "trial_number": int(idx),
                 "trial_id": tr["id"],
                 "objective_value": h.get("value"),
-                "best_feasible": h.get("value"),
-                "feasible": True,
+                "best_feasible": h.get("value") if is_feasible else None,
+                "feasible": is_feasible,
             }
             for idx, h in enumerate(history, start=1)
         ]
         self._update_study_state(
             workspace_id,
             study_id,
-            status="COMPLETED",
-            completed_trials=1,
-            best_trial_id=tr["id"],
-            pareto_trial_ids=[tr["id"]],
+            status="COMPLETED" if has_real_obj else "FAILED",
+            completed_trials=1 if has_real_obj else 0,
+            best_trial_id=tr["id"] if is_feasible else None,
+            pareto_trial_ids=[tr["id"]] if is_feasible else [],
             summary_patch={
-                "feasible_count": 1,
+                "feasible_count": 1 if is_feasible else 0,
                 "convergence": conv,
                 "adjoint_result": dict(adjoint_result),
             },
