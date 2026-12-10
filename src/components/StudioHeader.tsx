@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { JobStatus } from '../types/studio';
 import type { ComputeMeteringSummary, EnterpriseSessionActor } from '../hooks/useEnterpriseSession';
+import { withEnterpriseAuthHeaders } from '../utils/enterpriseAuth';
 import { STUDIO_I18N, StudioLocale } from '../utils/i18n';
 
 export interface HeaderMenuItem {
@@ -110,7 +111,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
     let active = true;
     const fetchCluster = async () => {
       try {
-        const res = await fetch('/api/cluster/status');
+        const res = await fetch('/api/cluster/status', { headers: withEnterpriseAuthHeaders() });
         if (!res.ok) return;
         const data = await res.json();
         if (active && data) {

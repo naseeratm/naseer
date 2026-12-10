@@ -156,15 +156,37 @@ def _trusted_proxy_hosts() -> set[str]:
     return hosts
 
 
+def _is_trusted_proxy_peer(host: str, trusted_entries: set[str]) -> bool:
+    import ipaddress as _ipaddress
+    h = (host or "").strip()
+    if not h:
+        return False
+    if h in trusted_entries:
+        return True
+    try:
+        ip_obj = _ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    for entry in trusted_entries:
+        if "/" not in entry:
+            continue
+        try:
+            if ip_obj in _ipaddress.ip_network(entry, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def _extract_client_ip(request: Request) -> str:
     peer = str(request.client.host).strip()[:64] if (request.client and request.client.host) else ""
     trusted = _trusted_proxy_hosts()
-    if peer and peer in trusted:
+    if peer and _is_trusted_proxy_peer(peer, trusted):
         xff = (request.headers.get("x-forwarded-for") or "").strip()
         if xff:
             hops = [h.strip() for h in xff.split(",") if h.strip()]
             for hop in reversed(hops):
-                if hop not in trusted:
+                if not _is_trusted_proxy_peer(hop, trusted):
                     return hop[:64]
             if hops:
                 return hops[0][:64]
