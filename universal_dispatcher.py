@@ -118,7 +118,32 @@ celery_app.conf.update(
     task_soft_time_limit=int(os.getenv("CAE_TASK_SOFT_TIME_LIMIT_SECONDS", "900")),
     task_time_limit=int(os.getenv("CAE_TASK_TIME_LIMIT_SECONDS", "960")),
     task_default_retry_delay=int(os.getenv("CAE_TASK_RETRY_DELAY_SECONDS", "30")),
+    worker_max_memory_per_child=int(os.getenv("CAE_WORKER_MAX_MEMORY_KB", str(2 * 1024 * 1024))),
+    worker_max_tasks_per_child=int(os.getenv("CAE_WORKER_MAX_TASKS_PER_CHILD", "50")),
 )
+
+
+def get_solver_preexec_fn() -> Optional[Callable[[], None]]:
+    """Return a POSIX preexec_fn enforcing core=0, fsize, and CPU rlimits on solver subprocesses."""
+    if os.name != "posix":
+        return None
+    max_fsize = max(64 * 1024 * 1024, int(os.getenv("NASEER_SOLVER_MAX_FILE_BYTES", str(1024 * 1024 * 1024))))
+    max_cpu = max(60, int(os.getenv("NASEER_SOLVER_MAX_CPU_SECONDS", "1800")))
+
+    def _apply_rlimits() -> None:
+        try:
+            import resource
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            soft_f, hard_f = resource.getrlimit(resource.RLIMIT_FSIZE)
+            lim_f = min(max_fsize, hard_f) if hard_f != resource.RLIM_INFINITY else max_fsize
+            resource.setrlimit(resource.RLIMIT_FSIZE, (lim_f, lim_f))
+            soft_c, hard_c = resource.getrlimit(resource.RLIMIT_CPU)
+            lim_c = min(max_cpu, hard_c) if hard_c != resource.RLIM_INFINITY else max_cpu
+            resource.setrlimit(resource.RLIMIT_CPU, (lim_c, lim_c))
+        except Exception:
+            pass
+
+    return _apply_rlimits
 
 
 _STREAM_STATE = threading.local()
@@ -479,6 +504,7 @@ def _run_streaming_command(
     proc = subprocess.Popen(
         command,
         cwd=cwd,
+        preexec_fn=get_solver_preexec_fn(),
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -1886,11 +1912,11 @@ def _run_openfoam_check_mesh(case_dir: Path, env: Dict[str, str]) -> Optional[Di
         return None
 
     cmd = [check_mesh_bin, "-allGeometry", "-allTopology", "-writeSets", "vtk"]
-    proc = subprocess.run(cmd, cwd=case_dir, env=env, text=True, capture_output=True, timeout=120, check=False)
+    proc = subprocess.run(cmd, cwd=case_dir, preexec_fn=get_solver_preexec_fn(), env=env, text=True, capture_output=True, timeout=120, check=False)
     combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
     lower = combined.lower()
     if proc.returncode != 0 and any(tok in lower for tok in ("unknown option", "invalid option", "unrecognized")):
-        proc = subprocess.run([check_mesh_bin], cwd=case_dir, env=env, text=True, capture_output=True, timeout=120, check=False)
+        proc = subprocess.run([check_mesh_bin], cwd=case_dir, preexec_fn=get_solver_preexec_fn(), env=env, text=True, capture_output=True, timeout=120, check=False)
         combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
 
     (case_dir / "checkMesh.log").write_text(combined + ("\n" if combined else ""), encoding="utf-8")
@@ -3398,7 +3424,7 @@ def _run_openfoam_archive(archive_b64: str, data: Mapping[str, Any]) -> PhysicsR
         raise RuntimeError(f"Requested OpenFOAM archive solver '{solver_name}' is not available on worker PATH.")
 
     def run(cmd: List[str]) -> None:
-        proc = subprocess.run(cmd, cwd=case_dir, env=env, text=True, capture_output=True, timeout=180, check=False)
+        proc = subprocess.run(cmd, cwd=case_dir, preexec_fn=get_solver_preexec_fn(), env=env, text=True, capture_output=True, timeout=180, check=False)
         with (case_dir / "solver.log").open("a", encoding="utf-8") as stream:
             stream.write(proc.stdout or "")
             stream.write(proc.stderr or "")
@@ -3733,7 +3759,7 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
             "growth_rate": data.get("growth_rate", 1.2),
         })
         shutil.copy2(cad_mesh_res["msh_path"], case_dir / "cad.msh")
-        proc_g2f = subprocess.run([gmsh_to_foam, "cad.msh"], cwd=case_dir, env=env, text=True, capture_output=True, timeout=90, check=False)
+        proc_g2f = subprocess.run([gmsh_to_foam, "cad.msh"], cwd=case_dir, preexec_fn=get_solver_preexec_fn(), env=env, text=True, capture_output=True, timeout=90, check=False)
         with (case_dir / "solver.log").open("a", encoding="utf-8") as stream:
             stream.write(proc_g2f.stdout or "")
             stream.write(proc_g2f.stderr or "")
@@ -5333,7 +5359,7 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
         _validate_calculix_inp_deck(raw_inp)
         inp.write_text(raw_inp, encoding="utf-8")
         try:
-            proc = subprocess.run([ccx, "model"], cwd=case_dir, env=ccx_env, text=True, capture_output=True, timeout=180, check=True)
+            proc = subprocess.run([ccx, "model"], cwd=case_dir, preexec_fn=get_solver_preexec_fn(), env=ccx_env, text=True, capture_output=True, timeout=180, check=True)
         except subprocess.CalledProcessError as exc:
             raise RuntimeError(f"CalculiX direct .inp execution failed: {(exc.stderr or exc.stdout or '')[-4000:]}") from exc
         dat_path = case_dir / "model.dat"
@@ -6634,7 +6660,7 @@ def call_elmer_solver(data: Mapping[str, Any]) -> PhysicsResult:
     shutil.copy2(mesh_res["msh_path"], msh_target)
 
     # Convert Gmsh MSH -> Elmer mesh format
-    conv = subprocess.run([elmer_grid, "14", "2", "model.msh", "-autoclean"], cwd=case_dir, text=True, capture_output=True, timeout=90, check=False)
+    conv = subprocess.run([elmer_grid, "14", "2", "model.msh", "-autoclean"], cwd=case_dir, preexec_fn=get_solver_preexec_fn(), text=True, capture_output=True, timeout=90, check=False)
     if conv.returncode != 0:
         raise RuntimeError(f"ElmerGrid failed: {(conv.stderr or conv.stdout)[-2000:]}")
 
@@ -7185,7 +7211,7 @@ def resume_openfoam_case(parent_case_dir: str, resume_params: Mapping[str, Any])
     foam_to_vtk = _which_openfoam("foamToVTK", env=env)
     if foam_to_vtk:
         vtk_cmd = [foam_to_vtk, "-allRegions", "-latestTime"] if is_multiregion else [foam_to_vtk, "-latestTime"]
-        subprocess.run(vtk_cmd, cwd=new_case_dir, env=env, text=True, capture_output=True, timeout=120, check=False)
+        subprocess.run(vtk_cmd, cwd=new_case_dir, preexec_fn=get_solver_preexec_fn(), env=env, text=True, capture_output=True, timeout=120, check=False)
 
     full_log = (new_case_dir / "solver.log").read_text(encoding="utf-8", errors="replace") if (new_case_dir / "solver.log").exists() else (proc.stdout or "")
     residuals = parse_openfoam_residuals(full_log)

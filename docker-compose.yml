@@ -1,4 +1,13 @@
 services:
+  jobs-init:
+    image: ubuntu:22.04
+    command: ["sh", "-c", "mkdir -p /app/jobs && chown -R 10001:10001 /app/jobs && chmod 750 /app/jobs"]
+    volumes:
+      - cae_jobs:/app/jobs
+    networks:
+      - cae_internal
+    restart: "no"
+
   api:
     build:
       context: .
@@ -12,10 +21,27 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      jobs-init:
+        condition: service_completed_successfully
     ports:
       - "8000:8000"
     volumes:
-      - ./cae-workspace:/app/jobs
+      - cae_jobs:/app/jobs
+    networks:
+      - cae_edge
+      - cae_internal
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    mem_limit: ${NASEER_API_MEM_LIMIT:-1536m}
+    cpus: ${NASEER_API_CPUS:-2.0}
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
+      core: 0
     restart: unless-stopped
 
   worker:
@@ -29,13 +55,30 @@ services:
       CAE_SQLITE_PATH: /app/jobs/cae.db
       NASEER_JOB_DIR: /app/jobs
       OPENFOAM_CASE_ROOT: /app/jobs
-      OMPI_ALLOW_RUN_AS_ROOT: "1"
-      OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: "1"
+      NASEER_SOLVER_MAX_FILE_BYTES: ${NASEER_SOLVER_MAX_FILE_BYTES:-1073741824}
+      NASEER_SOLVER_MAX_CPU_SECONDS: ${NASEER_SOLVER_MAX_CPU_SECONDS:-1800}
     depends_on:
       redis:
         condition: service_healthy
+      jobs-init:
+        condition: service_completed_successfully
     volumes:
-      - ./cae-workspace:/app/jobs
+      - cae_jobs:/app/jobs
+    networks:
+      - cae_internal
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: ${NASEER_WORKER_MEM_LIMIT:-4g}
+    cpus: ${NASEER_WORKER_CPUS:-4.0}
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
+      core: 0
+      fsize: 2147483648
     restart: unless-stopped
 
   redis:
@@ -48,7 +91,21 @@ services:
       retries: 10
     volumes:
       - redis-data:/data
+    networks:
+      - cae_internal
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 384m
     restart: unless-stopped
+
+networks:
+  cae_edge:
+    driver: bridge
+  cae_internal:
+    driver: bridge
+    internal: true
 
 volumes:
   redis-data:
+  cae_jobs:

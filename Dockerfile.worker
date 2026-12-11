@@ -87,7 +87,19 @@ COPY backend/ ./backend/
 
 ENV WM_PROJECT_DIR=/usr/lib/openfoam/openfoam2406 \
     WM_PROJECT_VERSION=v2406 \
-    FOAM_ETC=/usr/lib/openfoam/openfoam2406/etc
+    FOAM_ETC=/usr/lib/openfoam/openfoam2406/etc \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/home/naseer
+
+# Gate 3: Remove sudo, enforce non-root naseer (10001), keep /app read-only for worker
+RUN (apt-get purge -y --auto-remove sudo || rm -f /usr/bin/sudo) && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd -g 10001 naseer && \
+    useradd -m -u 10001 -g 10001 -s /bin/bash naseer && \
+    mkdir -p /app/jobs /shared_jobs && \
+    chown -R naseer:naseer /app/jobs /shared_jobs /home/naseer
+
+USER naseer:naseer
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint-worker.sh"]
 CMD ["/opt/venv/bin/celery", "-A", "universal_dispatcher.celery_app", "worker", "--loglevel=INFO", "--concurrency=1"]
