@@ -1133,8 +1133,9 @@ async def prometheus_metrics(http_request: Request):
 
 
 @app.get("/api/cluster/status")
-async def cluster_status():
+async def cluster_status(http_request: Request):
     """Detailed HPC cluster telemetry for multi-worker scaling and live node monitoring."""
+    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
     return _inspect_celery_cluster()
 
 
@@ -3360,7 +3361,8 @@ def archive_job_to_object_storage(task_id: str, http_request: Request):
 
 
 @app.get("/api/enterprise/deploy/{pack_name}")
-def download_enterprise_deploy_pack(pack_name: str):
+def download_enterprise_deploy_pack(pack_name: str, http_request: Request):
+    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
     entry = ENTERPRISE_DEPLOY_PACKS.get((pack_name or "").strip().lower())
     if not entry:
         raise HTTPException(

@@ -199,23 +199,22 @@ async function parseZipArchive(file: File, arrayBuffer: ArrayBuffer, ext: string
 
       // 3. Excel Spreadsheets (.xlsx, .xls)
       if (['xlsx', 'xls'].includes(subExt)) {
-        const XLSX = await import('xlsx');
+        const { parseSpreadsheetBuffer, rowsToCsv } = await import('./spreadsheetReader');
         const xlsxBuffer = await entry.async('arraybuffer');
         totalUncompressedBytes += xlsxBuffer.byteLength;
         tree.push({ path: relativePath, size: xlsxBuffer.byteLength, category: 'excel' });
 
-        const workbook = XLSX.read(xlsxBuffer, { type: 'array' });
+        const workbook = await parseSpreadsheetBuffer(xlsxBuffer, subExt);
         const sheetsData: { sheetName: string; rows: number; columns: number; preview: (string | number)[][] }[] = [];
         let consolidatedText = `=== EXCEL DATASET (FROM ARCHIVE): ${entryName} ===\n`;
 
         workbook.SheetNames.forEach((sheetName) => {
-          const sheet = workbook.Sheets[sheetName];
-          const jsonData = XLSX.utils.sheet_to_json<(string | number)[]>(sheet, { header: 1 });
+          const jsonData = workbook.Sheets[sheetName] || [];
           const rows = jsonData.length;
-          const cols = jsonData[0] ? (jsonData[0] as any[]).length : 0;
+          const cols = jsonData[0] ? jsonData[0].length : 0;
           sheetsData.push({ sheetName, rows, columns: cols, preview: jsonData.slice(0, 8) });
           consolidatedText += `\n[Sheet: ${sheetName}] (${rows} rows x ${cols} cols)\n`;
-          consolidatedText += XLSX.utils.sheet_to_csv(sheet).slice(0, 10000) + '\n';
+          consolidatedText += rowsToCsv(jsonData).slice(0, 10000) + '\n';
         });
 
         const subParams: { key: string; value: string; unit?: string }[] = [];
@@ -416,20 +415,21 @@ async function parseSingleEngineeringFile(file: File, ext: string, arrayBuffer: 
 
     // 4. Excel Spreadsheets (.xlsx, .xls, .csv)
     if (['xlsx', 'xls', 'csv'].includes(ext)) {
-      const XLSX = await import('xlsx');
+      const { parseSpreadsheetBuffer, rowsToCsv } = await import('./spreadsheetReader');
       baseItem.category = 'excel';
-      baseItem.mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-      const workbook = XLSX.read(arrayBuffer, { type: 'array' });
+      baseItem.mimeType = ext === 'csv'
+        ? 'text/csv'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      const workbook = await parseSpreadsheetBuffer(arrayBuffer, ext);
 
       baseItem.sheetCount = workbook.SheetNames.length;
       baseItem.sheetsData = [];
       let consolidatedText = `=== EXCEL DATASET: ${file.name} ===\n`;
 
       workbook.SheetNames.forEach((sheetName) => {
-        const sheet = workbook.Sheets[sheetName];
-        const jsonData = XLSX.utils.sheet_to_json<(string | number)[]>(sheet, { header: 1 });
+        const jsonData = workbook.Sheets[sheetName] || [];
         const rows = jsonData.length;
-        const cols = jsonData[0] ? (jsonData[0] as any[]).length : 0;
+        const cols = jsonData[0] ? jsonData[0].length : 0;
 
         baseItem.sheetsData?.push({
           sheetName,
@@ -439,7 +439,7 @@ async function parseSingleEngineeringFile(file: File, ext: string, arrayBuffer: 
         });
 
         consolidatedText += `\n[Sheet: ${sheetName}] (${rows} rows x ${cols} cols)\n`;
-        const csvText = XLSX.utils.sheet_to_csv(sheet);
+        const csvText = rowsToCsv(jsonData);
         consolidatedText += csvText.slice(0, 15000) + '\n';
       });
 

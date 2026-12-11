@@ -36,7 +36,7 @@ export default defineConfig(() => {
               },
               {
                 name: 'document-tools',
-                test: /node_modules\/(?:xlsx|jszip|mammoth|pako|cfb|codepage|ssf|wmf|word)\//,
+                test: /node_modules\/(?:jszip|mammoth|pako)\//,
               },
               {
                 name: 'studio-properties',

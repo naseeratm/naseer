@@ -267,7 +267,8 @@ app.use('/api/upload-model', (req, res, next) => {
 app.use(express.json({ limit: '100mb' }));
 app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 
-app.get('/api/implementation-checklist', (_req: Request, res: Response) => {
+app.get('/api/implementation-checklist', async (req: Request, res: Response) => {
+  if (!(await verifyEnterpriseRole(req, res, 'admin'))) return;
   const checklistPath = path.resolve(process.cwd(), 'IMPLEMENTATION_PLAN_AND_VERIFICATION_CHECKLIST.md');
   if (!fs.existsSync(checklistPath)) {
     return res.status(404).json({ error: 'Checklist file not found' });
@@ -460,7 +461,8 @@ app.get('/api/python/health', async (_req: Request, res: Response) => {
 
 
 // Full Cloud System & Hardware Metrics
-app.get('/api/cloud/status', async (_req: Request, res: Response) => {
+app.get('/api/cloud/status', async (req: Request, res: Response) => {
+  if (!(await verifyEnterpriseRole(req, res, 'viewer'))) return;
   const totalMem = os.totalmem();
   const freeMem = os.freemem();
   const cpus = os.cpus();
@@ -499,13 +501,18 @@ app.get('/api/cloud/status', async (_req: Request, res: Response) => {
 });
 
 // Live HPC Cluster Telemetry (Workers, MPI Cores, Active & Queued Jobs)
-app.get('/api/cluster/status', async (_req: Request, res: Response) => {
+app.get('/api/cluster/status', async (req: Request, res: Response) => {
+  if (!(await verifyEnterpriseRole(req, res, 'viewer'))) return;
   const totalMem = os.totalmem();
   const freeMem = os.freemem();
   const cpus = os.cpus();
 
   try {
-    const pyRes = await fetch(`${activeCloudUrl}/api/cluster/status`, { signal: AbortSignal.timeout(3000) });
+    const authHeaders: Record<string, string> = {};
+    if (typeof req.headers.authorization === 'string' && req.headers.authorization.trim()) {
+      authHeaders.Authorization = req.headers.authorization;
+    }
+    const pyRes = await fetch(`${activeCloudUrl}/api/cluster/status`, { headers: authHeaders, signal: AbortSignal.timeout(3000) });
     if (pyRes.ok) {
       const clusterData = await pyRes.json();
       return res.json({
@@ -550,7 +557,8 @@ app.get('/api/cluster/status', async (_req: Request, res: Response) => {
 });
 
 // Downloadable Multi-Worker Docker Compose File
-app.get('/api/cluster/compose-file', (_req: Request, res: Response) => {
+app.get('/api/cluster/compose-file', async (req: Request, res: Response) => {
+  if (!(await verifyEnterpriseRole(req, res, 'admin'))) return;
   const filePath = path.resolve(process.cwd(), 'docker-compose.cluster.yml');
   if (!fs.existsSync(filePath)) {
     return res.status(404).json({ error: 'docker-compose.cluster.yml not found' });
@@ -561,7 +569,8 @@ app.get('/api/cluster/compose-file', (_req: Request, res: Response) => {
 });
 
 // Downloadable Ubuntu HPC Cloud Provisioning Script
-app.get('/api/cluster/deploy-script', (_req: Request, res: Response) => {
+app.get('/api/cluster/deploy-script', async (req: Request, res: Response) => {
+  if (!(await verifyEnterpriseRole(req, res, 'admin'))) return;
   const filePath = path.resolve(process.cwd(), 'deploy-hpc-cluster.sh');
   if (!fs.existsSync(filePath)) {
     return res.status(404).json({ error: 'deploy-hpc-cluster.sh not found' });
