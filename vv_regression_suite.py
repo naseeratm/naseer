@@ -50,8 +50,8 @@ VV_BENCHMARKS: List[Dict[str, Any]] = [
         "id": "ASME-VV20-CFD-01",
         "standard": "ASME V&V 20-2009",
         "domain": "CFD_Incompressible",
-        "title": "Hagen-Poiseuille Laminar Channel Flow (Re_H = 100)",
-        "title_ar": "جريان هاغن-بوازوي الصفائحي داخل قناة (Re_H = 100)",
+        "title": "Plane Poiseuille Laminar Channel Flow (Re_H = 100)",
+        "title_ar": "جريان بوازوي المستوي الصفائحي داخل قناة (Re_H = 100)",
         "required_solver_key": "openfoam",
         "solver_name": "OpenFOAM (simpleFoam)",
         "quantity": "Peak Centerline Velocity U_max",
@@ -117,7 +117,7 @@ VV_BENCHMARKS: List[Dict[str, Any]] = [
     },
     {
         "id": "ASME-VV20-THM-01",
-        "standard": "ASME V&V 20 / NAFEMS T1",
+        "standard": "ASME V&V 20 / Analytical Fourier Conduction",
         "domain": "Thermal_Steady",
         "title": "Fourier 2D Steady Heat Conduction Plate",
         "title_ar": "التوصيل الحراري المستقر ثنائي الأبعاد (قانون فورييه)",
@@ -129,7 +129,7 @@ VV_BENCHMARKS: List[Dict[str, Any]] = [
         "secondary_reference_value": 4000.0,
         "unit": "°C",
         "tolerance_percent": 0.5,
-        "reference_citation": "Fourier Analytical Conduction; NAFEMS T1 Benchmark Series",
+        "reference_citation": "Fourier Analytical Conduction; ASME V&V 20-2009 Thermal Verification",
         "payload": {
             "simulation_type": "Thermal_Steady",
             "width_x": 1.0,
@@ -182,7 +182,7 @@ VV_BENCHMARKS: List[Dict[str, Any]] = [
     },
     {
         "id": "NAFEMS-FEA-02",
-        "standard": "NAFEMS FV12 / Modal Cantilever",
+        "standard": "Euler-Bernoulli / Blevins (1979) Modal Cantilever",
         "domain": "Structural_Dynamic",
         "title": "Cantilever Beam Fundamental Natural Frequency (Mode 1)",
         "title_ar": "التردد الطبيعي الأساسي للعارضة الكابولية (النمط الأول)",
@@ -193,7 +193,7 @@ VV_BENCHMARKS: List[Dict[str, Any]] = [
         "reference_value": round(_MODAL_F1_EXACT, 4),
         "unit": "Hz",
         "tolerance_percent": 5.0,
-        "reference_citation": "NAFEMS Free Vibration Benchmark Series; Blevins Formulas for Natural Frequency",
+        "reference_citation": "Blevins, R.D. (1979) Formulas for Natural Frequency and Mode Shape; Euler-Bernoulli Cantilever",
         "payload": {
             "simulation_type": "Structural_Dynamic",
             "width_x": _CANTILEVER_L,
@@ -213,7 +213,7 @@ VV_BENCHMARKS: List[Dict[str, Any]] = [
     },
     {
         "id": "ASME-EM-01",
-        "standard": "ASME / ElmerFEM Electrostatics",
+        "standard": "Analytical Laplace / ElmerFEM Electrostatics",
         "domain": "Electromagnetic",
         "title": "Parallel-Plate Electrostatic Laplace Potential Field (100 V -> 0 V)",
         "title_ar": "المجال الكهروستاتيكي بين لوحين متوازيين (معادلة لابلاس)",
