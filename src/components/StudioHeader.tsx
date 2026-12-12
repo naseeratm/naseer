@@ -109,6 +109,10 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
 
   useEffect(() => {
     let active = true;
+    if (!onOpenClusterMonitor) {
+      setClusterInfo(null);
+      return;
+    }
     const fetchCluster = async () => {
       try {
         const res = await fetch('/api/cluster/status', { headers: withEnterpriseAuthHeaders() });
@@ -134,7 +138,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
       active = false;
       window.clearInterval(timer);
     };
-  }, [status]);
+  }, [status, onOpenClusterMonitor]);
 
   useEffect(() => {
     if (!openMenuId) return;
@@ -320,11 +324,12 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           </button>
         )}
 
-        {onOpenEnterprise && (
+        {(onOpenEnterprise || currentUser?.authenticated) && (
           <div className="hidden items-center gap-1 xl:flex">
             <button
               type="button"
               onClick={onOpenEnterprise}
+              disabled={!onOpenEnterprise}
               title={
                 currentUser?.authenticated
                   ? `${currentUser.full_name} (${currentUser.email}) · Workspace: ${workspaceId} · Role: ${currentUser.role}`

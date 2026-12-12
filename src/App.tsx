@@ -58,6 +58,7 @@ import { extractApiError, readJson } from './utils/apiError';
 import type { VVBenchmarkTemplate } from './data/vvBenchmarks';
 import type { SweepCaseRow } from './components/PhysicsSetupStudio';
 import { useEnterpriseSession } from './hooks/useEnterpriseSession';
+import { EnterpriseLoginGate } from './components/EnterpriseLoginGate';
 import { useProjectWorkspace } from './hooks/useProjectWorkspace';
 import { useCadPreparation } from './hooks/useCadPreparation';
 import { useSolverExecution } from './hooks/useSolverExecution';
@@ -228,6 +229,9 @@ export default function App() {
 
   // 1. Enterprise RBAC session + live Docker/Celery cluster health + Core-Hours metering
   const session = useEnterpriseSession();
+  const isAdmin =
+    session.authMode === 'local_open' ||
+    Boolean(session.currentUser?.authenticated && session.currentUser.role === 'admin');
 
   // Load workspace-scoped HPC configuration from server (fallback to browser cache if offline)
   useEffect(() => {
@@ -934,29 +938,60 @@ export default function App() {
         },
       ],
     },
-    {
-      id: 'settings',
-      label: t.menuInfrastructure,
-      items: [
-        {
-          id: 'cloud',
-          label: t.hpcCluster,
-          icon: <Cloud className="h-3.5 w-3.5" />,
-          onClick: () => setIsCloudModalOpen(true),
-          title: 'Configure workspace MPI/OpenMP cluster, workers & server-synced HPC settings',
-        },
-        {
-          id: 'enterprise',
-          label: t.enterpriseConsole,
-          icon: <ShieldCheck className="h-3.5 w-3.5 text-sky-400" />,
-          onClick: () => setIsEnterpriseModalOpen(true),
-          title: 'Multi-tenant RBAC, Core-Hours metering, storage quotas, global job queue, S3 & K8s',
-        },
-      ],
-    },
+    ...(isAdmin
+      ? [
+          {
+            id: 'settings',
+            label: t.menuInfrastructure,
+            items: [
+              {
+                id: 'cloud',
+                label: t.hpcCluster,
+                icon: <Cloud className="h-3.5 w-3.5" />,
+                onClick: () => setIsCloudModalOpen(true),
+                title: 'Configure workspace MPI/OpenMP cluster, workers & server-synced HPC settings',
+              },
+              {
+                id: 'enterprise',
+                label: t.enterpriseConsole,
+                icon: <ShieldCheck className="h-3.5 w-3.5 text-sky-400" />,
+                onClick: () => setIsEnterpriseModalOpen(true),
+                title: 'Multi-tenant RBAC, Core-Hours metering, storage quotas, global job queue, S3 & K8s',
+              },
+            ],
+          },
+        ]
+      : []),
   ];
 
   const missingInputs = getMissingSimulationInputs(simulationInputs);
+
+  if (session.authMode === 'unknown') {
+    return (
+      <div className="flex h-screen w-screen flex-col items-center justify-center bg-slate-950 font-['Inter','Cairo',sans-serif] text-slate-200">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-sky-500 border-t-transparent" />
+        <p className="mt-4 text-sm text-slate-400">
+          {locale === 'ar' ? '???? ?????? ?? ???? ??????...' : 'Verifying enterprise security session?'}
+        </p>
+      </div>
+    );
+  }
+
+  if (session.authMode === 'enforced' && !session.currentUser?.authenticated) {
+    return (
+      <EnterpriseLoginGate
+        locale={locale}
+        onToggleLocale={() => setLocale((prev) => (prev === 'en' ? 'ar' : 'en'))}
+        hasUsers={session.hasUsers}
+        adminPasscodeRequired={session.adminPasscodeRequired}
+        onSignIn={session.signIn}
+        onBootstrapSuccess={async (token: string) => {
+          session.setEnterpriseAuthToken(token);
+          await session.refreshSession();
+        }}
+      />
+    );
+  }
 
   return (
     <div
@@ -990,12 +1025,12 @@ export default function App() {
         }}
         onCancel={solver.cancelSimulation}
         onHome={() => setCurrentProject(null)}
-        onOpenClusterMonitor={() => setIsCloudModalOpen(true)}
+        onOpenClusterMonitor={isAdmin ? () => setIsCloudModalOpen(true) : undefined}
         currentUser={session.currentUser}
         workspaceId={session.workspaceId}
         isReadOnlyViewer={isViewer}
         computeMetering={session.computeMetering}
-        onOpenEnterprise={() => setIsEnterpriseModalOpen(true)}
+        onOpenEnterprise={isAdmin ? () => setIsEnterpriseModalOpen(true) : undefined}
         onSignOut={() => {
           session.signOut();
           notify('Signed out of enterprise RBAC session.', 2500);
@@ -1562,7 +1597,7 @@ export default function App() {
         </ErrorBoundary>
       )}
 
-      {isEnterpriseModalOpen && (
+      {isAdmin && isEnterpriseModalOpen && (
         <ErrorBoundary
           title="Enterprise Security Console Error"
           onReset={() => setIsEnterpriseModalOpen(false)}
