@@ -1,5 +1,16 @@
 import React, { useState } from 'react';
-import { ShieldCheck, Lock, Mail, KeyRound, Languages, UserPlus, LogIn, AlertTriangle, Building2, User } from 'lucide-react';
+import {
+  ShieldCheck,
+  Lock,
+  Mail,
+  KeyRound,
+  Languages,
+  UserPlus,
+  LogIn,
+  AlertTriangle,
+  Building2,
+  User,
+} from 'lucide-react';
 import type { StudioLocale } from '../utils/i18n';
 import { extractApiError, readJson } from '../utils/apiError';
 
@@ -30,6 +41,9 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const iconPos = isAr ? 'right-3' : 'left-3';
+  const inputPad = isAr ? 'pr-10 pl-3' : 'pl-10 pr-3';
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -56,7 +70,13 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
         await onBootstrapSuccess(String(data.access_token));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : isAr ? '????? ????? ??????.' : 'Authentication failed.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : isAr
+            ? 'تعذّر تسجيل الدخول.'
+            : 'Authentication failed.',
+      );
     } finally {
       setSubmitting(false);
     }
@@ -70,7 +90,7 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
       <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/90 p-7 shadow-2xl shadow-sky-950/30 backdrop-blur">
         <div className="mb-6 flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-400">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-400">
               <ShieldCheck className="h-6 w-6" />
             </div>
             <div>
@@ -79,7 +99,7 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
               </h1>
               <p className="text-xs text-slate-400">
                 {isAr
-                  ? '????? ?????? ?????? ????? ???????? ???????? ?????? ??????????'
+                  ? 'بوابة الدخول الآمنة لمنصة المحاكاة الهندسية متعددة المستأجرين'
                   : 'Enforced Multi-Tenant Engineering Simulation Portal'}
               </p>
             </div>
@@ -87,10 +107,10 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
           <button
             type="button"
             onClick={onToggleLocale}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 hover:text-white"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 hover:text-white"
           >
             <Languages className="h-3.5 w-3.5" />
-            {isAr ? 'EN' : '????'}
+            {isAr ? 'EN' : 'عربي'}
           </button>
         </div>
 
@@ -100,20 +120,20 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
             <span>
               {mode === 'login'
                 ? isAr
-                  ? '????? ?????? ?????? ?? ??? ??????? ???????'
+                  ? 'تسجيل الدخول إلزامي في وضع الإنتاج المحصّن'
                   : 'Authentication Required (Enforced Production Mode)'
                 : isAr
-                  ? '??????? ??????: ????? ???? ???? ??????'
+                  ? 'التهيئة الأولى: إنشاء حساب مدير المنصة'
                   : 'First-Time Setup: Bootstrap Platform Admin'}
             </span>
           </div>
           <p className="mt-1 text-[11px] text-slate-400">
             {mode === 'login'
               ? isAr
-                ? '???? ?????? ????? ??????? ?????? ??? ????? ????? ????????? ????????.'
+                ? 'أدخل بيانات حسابك الهندسي للوصول إلى مساحة العمل والمشاريع المعزولة.'
                 : 'Sign in with your workspace credentials to access your isolated CAE projects and solvers.'
               : isAr
-                ? '?? ???? ???????? ?????? ???. ???? ???? ?????? ????? ?????? ??????.'
+                ? 'لا يوجد مستخدمون مسجلون بعد. أنشئ حساب المدير الأول لتفعيل النظام.'
                 : 'No users exist yet. Create the initial administrator account for this deployment.'}
           </p>
         </div>
@@ -130,33 +150,33 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
             <>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-300">
-                  {isAr ? '????? ??????' : 'Full Name'}
+                  {isAr ? 'الاسم الكامل' : 'Full Name'}
                 </label>
                 <div className="relative">
-                  <User className="pointer-events-none absolute top-2.5 h-4 w-4 text-slate-500 ltr:left-3 rtl:right-3" />
+                  <User className={`pointer-events-none absolute top-2.5 h-4 w-4 text-slate-500 ${iconPos}`} />
                   <input
                     type="text"
                     required
                     minLength={2}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder={isAr ? '?. ????' : 'Lead Engineer'}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none ltr:pl-9 ltr:pr-3 rtl:pl-3 rtl:pr-9"
+                    placeholder={isAr ? 'م. نصير' : 'Lead Engineer'}
+                    className={`w-full rounded-lg border border-slate-700 bg-slate-950 py-2 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none ${inputPad}`}
                   />
                 </div>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-300">
-                  {isAr ? '??? ??????? / ????? ?????' : 'Organization / Workspace'}
+                  {isAr ? 'اسم المؤسسة / مساحة العمل' : 'Organization / Workspace'}
                 </label>
                 <div className="relative">
-                  <Building2 className="pointer-events-none absolute top-2.5 h-4 w-4 text-slate-500 ltr:left-3 rtl:right-3" />
+                  <Building2 className={`pointer-events-none absolute top-2.5 h-4 w-4 text-slate-500 ${iconPos}`} />
                   <input
                     type="text"
                     required
                     value={workspaceName}
                     onChange={(e) => setWorkspaceName(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none ltr:pl-9 ltr:pr-3 rtl:pl-3 rtl:pr-9"
+                    className={`w-full rounded-lg border border-slate-700 bg-slate-950 py-2 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none ${inputPad}`}
                   />
                 </div>
               </div>
@@ -165,10 +185,10 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
 
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-300">
-              {isAr ? '?????? ??????????' : 'Email Address'}
+              {isAr ? 'البريد الإلكتروني' : 'Email Address'}
             </label>
             <div className="relative">
-              <Mail className="pointer-events-none absolute top-2.5 h-4 w-4 text-slate-500 ltr:left-3 rtl:right-3" />
+              <Mail className={`pointer-events-none absolute top-2.5 h-4 w-4 text-slate-500 ${iconPos}`} />
               <input
                 type="email"
                 required
@@ -176,17 +196,17 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="admin@naseer-cae.local"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none ltr:pl-9 ltr:pr-3 rtl:pl-3 rtl:pr-9"
+                className={`w-full rounded-lg border border-slate-700 bg-slate-950 py-2 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none ${inputPad}`}
               />
             </div>
           </div>
 
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-300">
-              {isAr ? '???? ??????' : 'Password'}
+              {isAr ? 'كلمة المرور' : 'Password'}
             </label>
             <div className="relative">
-              <KeyRound className="pointer-events-none absolute top-2.5 h-4 w-4 text-slate-500 ltr:left-3 rtl:right-3" />
+              <KeyRound className={`pointer-events-none absolute top-2.5 h-4 w-4 text-slate-500 ${iconPos}`} />
               <input
                 type="password"
                 required
@@ -194,8 +214,8 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="????????????"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none ltr:pl-9 ltr:pr-3 rtl:pl-3 rtl:pr-9"
+                placeholder="••••••••••••"
+                className={`w-full rounded-lg border border-slate-700 bg-slate-950 py-2 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none ${inputPad}`}
               />
             </div>
           </div>
@@ -203,7 +223,7 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
           {mode === 'bootstrap' && adminPasscodeRequired && (
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
-                {isAr ? '??? ????? ?????? (NASEER_ADMIN_PASSCODE)' : 'Admin Bootstrap Passcode'}
+                {isAr ? 'رمز تأسيس المدير (NASEER_ADMIN_PASSCODE)' : 'Admin Bootstrap Passcode'}
               </label>
               <input
                 type="password"
@@ -223,14 +243,14 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
             {mode === 'login' ? <LogIn className="h-4 w-4" /> : <UserPlus className="h-4 w-4" />}
             {submitting
               ? isAr
-                ? '???? ??????...'
-                : 'Authenticating?'
+                ? 'جاري التحقق...'
+                : 'Authenticating…'
               : mode === 'login'
                 ? isAr
-                  ? '????? ?????? ??? ??????'
+                  ? 'تسجيل الدخول إلى المنصة'
                   : 'Sign In to Studio'
                 : isAr
-                  ? '????? ???? ?????? ???????'
+                  ? 'إنشاء حساب المدير والدخول'
                   : 'Create Admin Account & Enter'}
           </button>
         </form>
@@ -247,10 +267,10 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
             >
               {mode === 'login'
                 ? isAr
-                  ? '????? ???? ?????? ?????'
+                  ? 'تأسيس حساب المدير الأول'
                   : 'Switch to Initial Admin Setup'
                 : isAr
-                  ? '???? ???? ??????? ????? ??????'
+                  ? 'لديك حساب بالفعل؟ تسجيل الدخول'
                   : 'Already have an account? Sign In'}
             </button>
           </div>
@@ -259,7 +279,7 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
         <div className="mt-6 flex flex-wrap items-center justify-center gap-2 border-t border-slate-800 pt-4 text-[10px] text-slate-500">
           <span className="rounded bg-slate-800/70 px-2 py-0.5">JWT RBAC Enforced</span>
           <span className="rounded bg-slate-800/70 px-2 py-0.5">Air-Gapped Solvers</span>
-          <span className="rounded bg-slate-800/70 px-2 py-0.5">OpenFOAM ? CalculiX ? ElmerFEM</span>
+          <span className="rounded bg-slate-800/70 px-2 py-0.5">OpenFOAM · CalculiX · ElmerFEM</span>
         </div>
       </div>
     </div>

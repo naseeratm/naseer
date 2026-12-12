@@ -971,7 +971,7 @@ export default function App() {
       <div className="flex h-screen w-screen flex-col items-center justify-center bg-slate-950 font-['Inter','Cairo',sans-serif] text-slate-200">
         <div className="h-8 w-8 animate-spin rounded-full border-2 border-sky-500 border-t-transparent" />
         <p className="mt-4 text-sm text-slate-400">
-          {locale === 'ar' ? '???? ?????? ?? ???? ??????...' : 'Verifying enterprise security session?'}
+          {locale === 'ar' ? 'جاري التحقق من جلسة الأمان...' : 'Verifying enterprise security session…'}
         </p>
       </div>
     );
