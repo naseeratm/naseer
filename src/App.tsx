@@ -60,6 +60,7 @@ import type { SweepCaseRow } from './components/PhysicsSetupStudio';
 import { useEnterpriseSession } from './hooks/useEnterpriseSession';
 import { EnterpriseLoginGate } from './components/EnterpriseLoginGate';
 import { IndustrialTurnkeyWizard } from './components/IndustrialTurnkeyWizard';
+import { PreFlightPhysicsBanner } from './components/PreFlightPhysicsBanner';
 import { useProjectWorkspace } from './hooks/useProjectWorkspace';
 import { useCadPreparation } from './hooks/useCadPreparation';
 import { useSolverExecution } from './hooks/useSolverExecution';
@@ -1141,6 +1142,15 @@ export default function App() {
             </div>
           ) : (
             <>
+              <PreFlightPhysicsBanner
+                inputs={simulationInputs}
+                locale={locale}
+                readOnly={isViewer}
+                onApplyPatch={(patch, msg) => {
+                  setSimulationInputs((prev) => ({ ...prev, ...patch }));
+                  if (msg) notify(msg, 3500);
+                }}
+              />
               <ErrorBoundary
                 title={locale === 'ar' ? 'استعادة نافذة العرض ثلاثي الأبعاد' : '3D WebGL Viewport Recovery'}
                 fallbackMessage="The Three.js WebGL 3D viewport encountered a rendering or GPU context error. Click Reset Panel to reinitialize the viewport without losing your project."
@@ -1620,6 +1630,26 @@ export default function App() {
           <Suspense fallback={<PanelLoadingFallback label="Loading Parametric Sweep Tool…" compact />}>
             <ParametricSweepTool
               isOpen={isParametricSweepOpen}
+              onApplyWinnerParam={(param, value, dpId) => {
+                const fieldMap: Record<string, keyof SimulationInputs> = {
+                  velocity: 'velocity',
+                  heat_flux: 'heatFlux',
+                  temperature: 'temperature',
+                  pressure_load_mpa: 'pressureLoadMpa',
+                  mesh_size: 'meshSize',
+                };
+                const targetField = fieldMap[param];
+                if (targetField) {
+                  setSimulationInputs((prev) => ({ ...prev, [targetField]: String(value) }));
+                }
+                setIsParametricSweepOpen(false);
+                notify(
+                  locale === 'ar'
+                    ? `تم اعتماد التصميم الفائز (${dpId}: ${param} = ${value}) في إعدادات المشروع.`
+                    : `Applied winning design (${dpId}: ${param} = ${value}) to project setup.`,
+                  4500,
+                );
+              }}
               onClose={() => setIsParametricSweepOpen(false)}
               currentProject={currentProject}
               simulationInputs={simulationInputs}

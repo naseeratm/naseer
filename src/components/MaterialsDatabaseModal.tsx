@@ -20,6 +20,7 @@ import {
 } from '../types/thesis';
 import { withEnterpriseAuthHeaders } from '../utils/enterpriseAuth';
 import { StudioLocale } from '../utils/i18n';
+import { EXTENDED_INDUSTRIAL_MATERIALS } from '../data/extendedMaterials';
 
 export interface MaterialLibraryItem {
   id: string;
@@ -195,6 +196,7 @@ export const PRESET_MATERIALS_LIBRARY: MaterialLibraryItem[] = [
       specificHeat: '1130 J/(kg·K)',
     },
   },
+  ...EXTENDED_INDUSTRIAL_MATERIALS,
 ];
 
 interface MaterialsDatabaseModalProps {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   Sliders,
@@ -9,6 +9,9 @@ import {
   AlertTriangle,
   Loader2,
   Lock,
+  Trophy,
+  ArrowRightLeft,
+  Check,
 } from 'lucide-react';
 import { CaseStudyItem, ThesisProject } from '../types/thesis';
 import { SimulationInputs, SimulationType } from '../types/studio';
@@ -40,6 +43,7 @@ interface ParametricSweepToolProps {
   uploadedCadStl?: { name: string; base64: string } | null;
   viewportBoundaryMarkers?: BoundaryMarker[];
   onSweepComplete?: (cases: CaseStudyItem[]) => void;
+  onApplyWinnerParam?: (param: BackendSweepParam, value: number, dpId: string) => void;
   readOnly?: boolean;
   locale?: StudioLocale;
 }
@@ -184,6 +188,7 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
   uploadedCadStl,
   viewportBoundaryMarkers,
   onSweepComplete,
+  onApplyWinnerParam,
   readOnly = false,
   locale = 'en',
 }) => {
@@ -218,6 +223,34 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
     setMinVal(SWEEP_PRESETS[nextParam].defaultMin);
     setMaxVal(SWEEP_PRESETS[nextParam].defaultMax);
   }, [currentProject?.id, currentProject?.field]);
+
+  const [optimizeGoal, setOptimizeGoal] = useState<'min' | 'max'>('min');
+  const [baselineDpId, setBaselineDpId] = useState<string>('');
+
+  const abSummary = useMemo(() => {
+    const converged = designPoints.filter((d) => d.status === 'Converged' && d.outputVal1 !== null);
+    if (converged.length === 0) return null;
+    const baseline = converged.find((d) => d.dpId === baselineDpId) || converged[0];
+    let winner = converged[0];
+    for (const dp of converged) {
+      if (dp.outputVal1 === null || winner.outputVal1 === null) continue;
+      if (optimizeGoal === 'min' ? dp.outputVal1 < winner.outputVal1 : dp.outputVal1 > winner.outputVal1) {
+        winner = dp;
+      }
+    }
+    const calcPct = (val: number | null, base: number | null): number | null => {
+      if (val === null || base === null || Math.abs(base) < 1e-12) return null;
+      return ((val - base) / Math.abs(base)) * 100;
+    };
+    return {
+      converged,
+      baseline,
+      winner,
+      winnerDelta1Pct: calcPct(winner.outputVal1, baseline.outputVal1),
+      winnerDelta2Pct: calcPct(winner.outputVal2, baseline.outputVal2),
+      calcPct,
+    };
+  }, [designPoints, baselineDpId, optimizeGoal]);
 
   if (!isOpen) return null;
 
@@ -801,6 +834,113 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
                 </button>
               </div>
 
+              {abSummary && abSummary.converged.length >= 2 && (
+                <div className="rounded-2xl border border-emerald-500/30 bg-gradient-to-r from-slate-950 via-slate-900 to-emerald-950/30 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-300">
+                        <ArrowRightLeft className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-bold text-white">
+                          {isAr ? 'مقارن التصاميم الصناعي (A/B) واختيار الفائز' : 'Industrial A/B Design Comparator & Winner Selector'}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {isAr
+                            ? 'مقارنة نسبية حقيقية (% Δ) مقابل التصميم الأساسي بناءً على مخرجات المحرك الفعلية'
+                            : 'Live relative improvement (% Δ) against Baseline A from actual solver outputs'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <label className="flex items-center gap-1.5 text-slate-300">
+                        <span className="text-[11px] text-slate-400">{isAr ? 'الأساس (A):' : 'Baseline A:'}</span>
+                        <select
+                          value={abSummary.baseline.dpId}
+                          onChange={(e) => setBaselineDpId(e.target.value)}
+                          className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs font-mono text-white"
+                        >
+                          {abSummary.converged.map((dp) => (
+                            <option key={dp.dpId} value={dp.dpId}>
+                              {dp.dpId} ({dp.paramLabel})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setOptimizeGoal('min')}
+                          className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                            optimizeGoal === 'min' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {isAr ? 'الأقل أفضل (Min)' : 'Minimize'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOptimizeGoal('max')}
+                          className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                            optimizeGoal === 'max' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {isAr ? 'الأعلى أفضل (Max)' : 'Maximize'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col justify-between gap-3 rounded-xl border border-emerald-500/30 bg-slate-950/75 px-4 py-3 sm:flex-row sm:items-center">
+                    <div className="flex items-center gap-3">
+                      <Trophy className="h-5 w-5 shrink-0 text-amber-400" />
+                      <div className="text-xs">
+                        <div className="flex flex-wrap items-center gap-2 font-bold text-white">
+                          <span>
+                            {isAr ? 'التصميم الفائز (B):' : 'Winning Design (B):'} {abSummary.winner.dpId}
+                          </span>
+                          <span className="rounded bg-amber-500/20 px-2 py-0.5 font-mono text-amber-300">
+                            {abSummary.winner.paramLabel}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-300">
+                          <span>
+                            {designPoints[0]?.outputLabel1}: <strong className="text-sky-300">{abSummary.winner.outputVal1}</strong>
+                            {abSummary.winnerDelta1Pct !== null && (
+                              <span className="ms-1 text-emerald-400">
+                                ({abSummary.winnerDelta1Pct >= 0 ? '+' : ''}{abSummary.winnerDelta1Pct.toFixed(1)}% vs {abSummary.baseline.dpId})
+                              </span>
+                            )}
+                          </span>
+                          {abSummary.winner.outputVal2 !== null && (
+                            <span>
+                              {designPoints[0]?.outputLabel2}: <strong className="text-emerald-300">{abSummary.winner.outputVal2}</strong>
+                              {abSummary.winnerDelta2Pct !== null && (
+                                <span className="ms-1 text-slate-400">
+                                  ({abSummary.winnerDelta2Pct >= 0 ? '+' : ''}{abSummary.winnerDelta2Pct.toFixed(1)}%)
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {!readOnly && onApplyWinnerParam && (
+                      <button
+                        type="button"
+                        onClick={() => onApplyWinnerParam(sweepParam, abSummary.winner.paramVal, abSummary.winner.dpId)}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        <span>{isAr ? 'اعتماد التصميم الفائز في المشروع' : 'Apply Winner to Project'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className="overflow-x-auto rounded-2xl border border-slate-800 shadow-md">
                 <table className={`w-full text-xs ${isAr ? 'text-right' : 'text-left'}`}>
                   <thead>
@@ -824,7 +964,20 @@ export const ParametricSweepTool: React.FC<ParametricSweepToolProps> = ({
                         </td>
                         <td className="py-2.5 px-3 text-amber-400 font-bold">{dp.paramLabel}</td>
                         <td className="py-2.5 px-3 text-sky-400 font-bold">
-                          {dp.outputVal1 !== null ? dp.outputVal1 : '—'}
+                          <div className="flex items-center gap-1.5">
+                            <span>{dp.outputVal1 !== null ? dp.outputVal1 : '—'}</span>
+                            {abSummary && dp.dpId === abSummary.winner.dpId && abSummary.converged.length >= 2 && (
+                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] text-amber-300 border border-amber-500/40">
+                                {isAr ? 'الأفضل' : 'BEST'}
+                              </span>
+                            )}
+                          </div>
+                          {abSummary && dp.dpId !== abSummary.baseline.dpId && abSummary.calcPct(dp.outputVal1, abSummary.baseline.outputVal1) !== null && (
+                            <div className="text-[10px] font-normal text-slate-400">
+                              Δ {(abSummary.calcPct(dp.outputVal1, abSummary.baseline.outputVal1) as number) >= 0 ? '+' : ''}
+                              {(abSummary.calcPct(dp.outputVal1, abSummary.baseline.outputVal1) as number).toFixed(1)}%
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-emerald-400 font-bold">
                           {dp.outputVal2 !== null ? dp.outputVal2 : '—'}
