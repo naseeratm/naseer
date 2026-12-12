@@ -9,6 +9,7 @@ import {
   Server,
   ShieldCheck,
   Loader2,
+  Factory,
 } from 'lucide-react';
 import { ThesisProject, IngestedFileItem } from '../types/thesis';
 import { generateLocalEngineeringProject } from '../utils/physicsEngine';
@@ -19,6 +20,7 @@ interface CleanWorkspaceHomeProps {
   locale?: StudioLocale;
   onStartProject: (project: ThesisProject) => void;
   onOpenNewProjectWizard?: () => void;
+  onOpenIndustrialWizard?: () => void;
   onOpenProjectsLibrary?: () => void;
   onOpenUploadModal?: () => void;
   onOpenCloudSettings?: () => void;
@@ -103,6 +105,7 @@ export const CleanWorkspaceHome: React.FC<CleanWorkspaceHomeProps> = ({
   locale = 'en',
   onStartProject,
   onOpenNewProjectWizard,
+  onOpenIndustrialWizard,
   onOpenProjectsLibrary,
   onOpenUploadModal,
   onOpenCloudSettings,

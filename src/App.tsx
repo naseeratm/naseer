@@ -59,6 +59,7 @@ import type { VVBenchmarkTemplate } from './data/vvBenchmarks';
 import type { SweepCaseRow } from './components/PhysicsSetupStudio';
 import { useEnterpriseSession } from './hooks/useEnterpriseSession';
 import { EnterpriseLoginGate } from './components/EnterpriseLoginGate';
+import { IndustrialTurnkeyWizard } from './components/IndustrialTurnkeyWizard';
 import { useProjectWorkspace } from './hooks/useProjectWorkspace';
 import { useCadPreparation } from './hooks/useCadPreparation';
 import { useSolverExecution } from './hooks/useSolverExecution';
@@ -160,6 +161,8 @@ export default function App() {
 
   // Modal visibility flags
   const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState<boolean>(false);
+  const [isIndustrialWizardOpen, setIsIndustrialWizardOpen] = useState<boolean>(false);
+  const pendingWizardInputsRef = useRef<SimulationInputs | null>(null);
   const [isMaterialsModalOpen, setIsMaterialsModalOpen] = useState<boolean>(false);
   const [isParametricSweepOpen, setIsParametricSweepOpen] = useState<boolean>(false);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState<boolean>(false);
@@ -756,6 +759,15 @@ export default function App() {
           title: isViewer ? 'Read-Only Viewer role cannot create projects' : 'Create a new engineering CAE simulation project',
         },
         {
+          id: 'industrial-wizard',
+          label: locale === 'ar' ? '??????? ??????? (3 ?????)' : 'Industrial Wizard (3-Step)',
+          icon: <Cpu className="h-3.5 w-3.5 text-sky-400" />,
+          onClick: () => setIsIndustrialWizardOpen(true),
+          disabled: isViewer,
+          disabledBadge: isViewer ? t.badgeReadOnly : undefined,
+          title: 'Launch 3-step industrial turnkey wizard for Heat Exchangers, Pumps, ASME Vessels & Battery Thermal',
+        },
+        {
           id: 'library',
           label: t.projectsLibrary,
           icon: <FolderOpen className="h-3.5 w-3.5 text-sky-400" />,
@@ -964,6 +976,31 @@ export default function App() {
       : []),
   ];
 
+  useEffect(() => {
+    if (currentProject && pendingWizardInputsRef.current) {
+      const nextInputs = pendingWizardInputsRef.current;
+      pendingWizardInputsRef.current = null;
+      setSimulationInputs(nextInputs);
+    }
+  }, [currentProject?.id]);
+
+  const handleCreateIndustrialProject = useCallback(
+    async (project: ThesisProject, inputs: SimulationInputs) => {
+      pendingWizardInputsRef.current = inputs;
+      setIsIndustrialWizardOpen(false);
+      await workspace.handleCreateNewProject(project);
+      setSimulationInputs(inputs);
+      selectStep('physics');
+      notify(
+        locale === 'ar'
+          ? `?? ????? ?????? ???????? "${project.title}" ??????? ???????? ?????? ? ???? ????? ???? ????????.`
+          : `Industrial case "${project.title}" configured with real physics inputs ? click Run to solve.`,
+        4500,
+      );
+    },
+    [workspace, selectStep, locale, notify],
+  );
+
   const missingInputs = getMissingSimulationInputs(simulationInputs);
 
   if (session.authMode === 'unknown') {
@@ -1069,9 +1106,10 @@ export default function App() {
                 locale={locale}
                 onStartProject={workspace.handleStartProject}
                 onOpenNewProjectWizard={() => setIsNewProjectModalOpen(true)}
+                onOpenIndustrialWizard={isViewer ? undefined : () => setIsIndustrialWizardOpen(true)}
                 onOpenProjectsLibrary={() => setIsProjectsLibraryOpen(true)}
                 onOpenUploadModal={() => setIsUploadModalOpen(true)}
-                onOpenCloudSettings={() => setIsCloudModalOpen(true)}
+                onOpenCloudSettings={isAdmin ? () => setIsCloudModalOpen(true) : undefined}
                 onOpenAuditModal={() => setIsAuditModalOpen(true)}
                 onOpenMeshGenerator={() => setIsMeshGeneratorOpen(true)}
                 onOpenMaterialsModal={() => setIsMaterialsModalOpen(true)}
@@ -1496,6 +1534,15 @@ export default function App() {
             />
           </Suspense>
         </ErrorBoundary>
+      )}
+
+      {isIndustrialWizardOpen && (
+        <IndustrialTurnkeyWizard
+          isOpen={isIndustrialWizardOpen}
+          locale={locale}
+          onClose={() => setIsIndustrialWizardOpen(false)}
+          onCreateIndustrialProject={handleCreateIndustrialProject}
+        />
       )}
 
       {isNewProjectModalOpen && (

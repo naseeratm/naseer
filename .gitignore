@@ -25,3 +25,6 @@ public/assets/aistudio/
 
 
 !.env.production.example
+
+# Local database backups
+backups/
