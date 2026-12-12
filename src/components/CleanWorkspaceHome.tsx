@@ -203,6 +203,41 @@ export const CleanWorkspaceHome: React.FC<CleanWorkspaceHomeProps> = ({
         )}
       </div>
 
+      {onOpenIndustrialWizard && (
+        <section className="flex flex-col items-start justify-between gap-4 rounded-2xl border border-sky-500/35 bg-gradient-to-r from-sky-950/75 via-slate-900 to-emerald-950/45 p-5 shadow-lg sm:flex-row sm:items-center">
+          <div className="flex items-start gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-sky-400/30 bg-sky-500/15 text-sky-300">
+              <Factory className="h-6 w-6" />
+            </div>
+            <div className={alignClass}>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-white">
+                  {isRtl
+                    ? 'المعالج الصناعي الجاهز بـ 3 خطوات (للمصانع والشركات)'
+                    : '3-Step Industrial Turnkey Wizard (Factory & R&D Ready)'}
+                </h2>
+                <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  Zero-Mock · OpenFOAM · CalculiX
+                </span>
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                {isRtl
+                  ? 'مسارات جاهزة للمبادلات الحرارية، المضخات والأنابيب، أوعية الضغط (ASME)، وتبريد البطاريات دون تعقيد الإعداد اليدوي.'
+                  : 'Turnkey physics workflows for Heat Exchangers, Pumps & Pipes, ASME Pressure Vessels, and Battery/Electronics Cooling.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenIndustrialWizard}
+            className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-sky-500"
+          >
+            <Factory className="h-4 w-4" />
+            <span>{isRtl ? 'ابدأ المعالج الصناعي' : 'Launch Industrial Wizard'}</span>
+          </button>
+        </section>
+      )}
+
       {/* 2. Primary Actions Grid */}
       <section className="grid grid-cols-1 gap-3 xl:grid-cols-3">
         <button
@@ -326,6 +361,7 @@ export const CleanWorkspaceHome: React.FC<CleanWorkspaceHomeProps> = ({
             </div>
           </button>
 
+          {onOpenCloudSettings && (
           <button
             type="button"
             onClick={() => onOpenCloudSettings?.()}
@@ -337,6 +373,7 @@ export const CleanWorkspaceHome: React.FC<CleanWorkspaceHomeProps> = ({
               <p className="text-[11.5px] leading-relaxed text-slate-400">{copy.clusterDesc}</p>
             </div>
           </button>
+          )}
         </div>
       </section>
 
