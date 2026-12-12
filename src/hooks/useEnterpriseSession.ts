@@ -89,6 +89,8 @@ export interface UseEnterpriseSessionReturn {
   enterpriseAuthToken: string | null;
   setEnterpriseAuthToken: (token: string | null) => void;
   authMode: EnterpriseAuthMode;
+  hasUsers: boolean;
+  adminPasscodeRequired: boolean;
   currentUser: EnterpriseSessionActor | null;
   workspaceId: string;
   workspaceVersion: number;
@@ -138,6 +140,8 @@ export function useEnterpriseSession(
   // Security invariant: JWT Bearer token lives strictly in React memory.
   const [enterpriseAuthToken, setTokenState] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<EnterpriseAuthMode>('unknown');
+  const [hasUsers, setHasUsers] = useState<boolean>(true);
+  const [adminPasscodeRequired, setAdminPasscodeRequired] = useState<boolean>(false);
   const [currentUser, setCurrentUser] = useState<EnterpriseSessionActor | null>(null);
   const [workspaceVersion, setWorkspaceVersion] = useState<number>(0);
   const [sessionLoading, setSessionLoading] = useState<boolean>(false);
@@ -173,6 +177,12 @@ export function useEnterpriseSession(
         if (mode === 'local_open' || mode === 'enforced') {
           setAuthMode(mode);
         }
+        if (typeof statusBody?.security?.has_users === 'boolean') {
+          setHasUsers(statusBody.security.has_users);
+        }
+        if (typeof statusBody?.security?.admin_passcode_required === 'boolean') {
+          setAdminPasscodeRequired(statusBody.security.admin_passcode_required);
+        }
       }
 
       if (meRes.ok) {
@@ -189,6 +199,7 @@ export function useEnterpriseSession(
         setSessionError(null);
       } else if (meRes.status === 401) {
         setCurrentUser(null);
+        setAuthMode((prev) => (prev === 'unknown' ? 'enforced' : prev));
       }
     } catch (err) {
       setSessionError(err instanceof Error ? err.message : 'Unable to reach enterprise session service');
@@ -279,9 +290,11 @@ export function useEnterpriseSession(
         throw new Error(msg);
       }
       const token = String(data.access_token);
-      const actor = (data.user ?? data.actor) as EnterpriseSessionActor;
+      const rawActor = (data.user ?? data.actor) as EnterpriseSessionActor;
+      const actor = rawActor ? { ...rawActor, authenticated: true } : rawActor;
       syncEnterpriseAuthToken(token);
       setTokenState(token);
+      setHasUsers(true);
       if (actor) {
         setCurrentUser(actor);
         lastWorkspaceRef.current = actor.workspace_id || 'ws-default';
@@ -389,6 +402,8 @@ export function useEnterpriseSession(
     enterpriseAuthToken,
     setEnterpriseAuthToken,
     authMode,
+    hasUsers,
+    adminPasscodeRequired,
     currentUser,
     workspaceId,
     workspaceVersion,
