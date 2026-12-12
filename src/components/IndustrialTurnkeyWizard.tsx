@@ -12,6 +12,9 @@ import {
   Gauge,
   AlertTriangle,
   Sliders,
+  Upload,
+  FileBox,
+  Trash2,
 } from 'lucide-react';
 import type { ThesisProject, MaterialProperties, BoundaryCondition } from '../types/thesis';
 import {
@@ -32,7 +35,11 @@ interface IndustrialTurnkeyWizardProps {
   isOpen: boolean;
   locale: StudioLocale;
   onClose: () => void;
-  onCreateIndustrialProject: (project: ThesisProject, inputs: SimulationInputs) => void | Promise<void>;
+  onCreateIndustrialProject: (
+    project: ThesisProject,
+    inputs: SimulationInputs,
+    cadAsset?: { name: string; base64: string } | null,
+  ) => void | Promise<void>;
 }
 
 interface FluidPreset {
@@ -178,6 +185,27 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
   const [track, setTrack] = useState<IndustrialTrackId>('heat_exchanger');
   const [caseTitle, setCaseTitle] = useState('');
   const [meshTier, setMeshTier] = useState<MeshQualityTier>('standard');
+  const [customCad, setCustomCad] = useState<{ name: string; base64: string; sizeKb: number } | null>(null);
+  const [cadReadError, setCadReadError] = useState<string | null>(null);
+
+  const handleCustomCadSelected = (file: File | null) => {
+    setCadReadError(null);
+    if (!file) return;
+    if (file.size > 80 * 1024 * 1024) {
+      setCadReadError(isAr ? 'حجم ملف CAD يتجاوز 80 ميجابايت.' : 'CAD file exceeds 80 MB limit.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = typeof reader.result === 'string' ? reader.result : '';
+      const b64 = raw.includes(',') ? raw.split(',')[1] : raw;
+      setCustomCad({ name: file.name, base64: b64, sizeKb: Math.max(1, Math.round(file.size / 1024)) });
+    };
+    reader.onerror = () => {
+      setCadReadError(isAr ? 'تعذر قراءة ملف CAD.' : 'Failed to read CAD file.');
+    };
+    reader.readAsDataURL(file);
+  };
 
   // Track 1: Heat Exchanger / Cooling Channel
   const [hxLength, setHxLength] = useState('0.50');
@@ -726,7 +754,7 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
       thesisTables: [],
       supervisorDefensePoints: [],
       workbenchComponents: [
-        { id: 'wb_geom', name: '1. Geometry', nameEn: 'Geometry', type: 'Geometry', status: 'Ready', details: `${generated.inputs.widthX} × ${generated.inputs.heightY} × ${generated.inputs.depthZ || generated.inputs.heightY} m` },
+        { id: 'wb_geom', name: '1. Geometry', nameEn: 'Geometry', type: 'Geometry', status: 'Ready', details: customCad ? `Custom CAD: ${customCad.name} (${customCad.sizeKb} KB)` : `${generated.inputs.widthX} × ${generated.inputs.heightY} × ${generated.inputs.depthZ || generated.inputs.heightY} m` },
         { id: 'wb_mesh', name: '2. Mesh', nameEn: 'Mesh', type: 'Mesh', status: 'Ready', details: `Target size: ${generated.inputs.meshSize} m (${meshTier})` },
         { id: 'wb_eng_data', name: '3. Material', nameEn: 'Material', type: 'Engineering Data', status: 'Up-to-date', details: generated.material.name },
         { id: 'wb_setup', name: '4. Boundary Conditions', nameEn: 'Boundary Conditions', type: 'Setup', status: 'Ready', details: `${generated.bcs.length} boundaries configured` },
@@ -735,7 +763,7 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
       ],
     };
 
-    onCreateIndustrialProject(project, generated.inputs);
+    onCreateIndustrialProject(project, generated.inputs, customCad ? { name: customCad.name, base64: customCad.base64 } : null);
   };
 
   return (
@@ -1074,6 +1102,56 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
                   </div>
                 </div>
               )}
+
+              {/* Optional Custom CAD Model Upload (Researcher / Factory Geometry) */}
+              <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-4">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-300">
+                      <FileBox className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-semibold text-white">
+                        {isAr
+                          ? 'تصميمك الهندسي الخاص (.STEP / .IGES / .STL) — اختياري'
+                          : 'Your Custom CAD Geometry (.STEP / .IGES / .STL) — Optional'}
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        {isAr
+                          ? 'ارفع تصميمك البحثي أو الصناعي لتطبيق هذه الظروف الفيزيائية عليه، أو اتركه فارغاً لاستخدام الهندسة القياسية بالأبعاد أعلاه.'
+                          : 'Attach your SolidWorks/CAD file to apply these physics conditions directly, or leave empty to use the parametric domain above.'}
+                      </p>
+                    </div>
+                  </div>
+                  {customCad ? (
+                    <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-200">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                      <span className="max-w-[180px] truncate font-mono">{customCad.name}</span>
+                      <span className="text-[10px] text-emerald-300/80">({customCad.sizeKb} KB)</span>
+                      <button
+                        type="button"
+                        onClick={() => setCustomCad(null)}
+                        className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-rose-300"
+                        title={isAr ? 'إزالة الملف' : 'Remove file'}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3.5 py-2 text-xs font-medium text-sky-200 transition hover:bg-sky-500/20">
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{isAr ? 'اختر ملف CAD' : 'Attach CAD File'}</span>
+                      <input
+                        type="file"
+                        accept=".step,.stp,.iges,.igs,.stl,.obj"
+                        className="hidden"
+                        onChange={(e) => handleCustomCadSelected(e.target.files?.[0] || null)}
+                      />
+                    </label>
+                  )}
+                </div>
+                {cadReadError && <p className="mt-2 text-xs text-rose-400">{cadReadError}</p>}
+              </div>
 
               {/* Real-time Analytical Pre-Flight Physics Bar */}
               <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-4">

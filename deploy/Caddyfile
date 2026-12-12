@@ -54,6 +54,15 @@
         }
     }
 
+    # Cache hashed Vite assets long-term; force immediate revalidation of SPA HTML shell
+    @hashed_assets path /assets/*
+    header @hashed_assets Cache-Control "public, max-age=31536000, immutable"
+
+    @spa_shell {
+        not path /assets/* /api/*
+    }
+    header @spa_shell Cache-Control "no-cache, no-store, must-revalidate"
+
     # Serve pre-built Vite SPA static assets with client-side fallback
     handle {
         root * /srv/frontend

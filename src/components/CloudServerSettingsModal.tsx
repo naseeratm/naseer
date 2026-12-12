@@ -306,7 +306,8 @@ curl http://127.0.0.1:8000/api/cluster/status`;
   const liveHealth = cloudTestResult?.details || clusterTelemetry || systemMetrics?.pythonDetails;
   const solverFlags = liveHealth?.solvers as Record<string, any> | undefined;
   const workerNodes: ClusterWorkerNode[] = Array.isArray(clusterTelemetry?.workers) ? clusterTelemetry!.workers : [];
-  const totalClusterCores = clusterTelemetry?.total_cluster_cores || (workerReplicas * formData.parallelCores);
+  const isInitialClusterLoading = isRefreshingCluster && clusterTelemetry === null;
+  const totalClusterCores = clusterTelemetry ? clusterTelemetry.total_cluster_cores : (workerReplicas * formData.parallelCores);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/90">
@@ -356,7 +357,7 @@ curl http://127.0.0.1:8000/api/cluster/status`;
                 <span>{isAr ? 'عمال العنقود النشطون' : 'Active Workers'}</span>
               </div>
               <div className="text-lg font-bold text-emerald-300">
-                {clusterTelemetry?.workers_online ?? 0} Workers
+                {isInitialClusterLoading ? (isAr ? 'جاري الفحص...' : 'Checking...') : `${clusterTelemetry?.workers_online ?? 0} Workers`}
               </div>
               <div className="text-[10px] text-slate-500 mt-0.5 font-sans">
                 {clusterTelemetry?.redis
@@ -375,7 +376,7 @@ curl http://127.0.0.1:8000/api/cluster/status`;
                 <span>{isAr ? 'إجمالي أنوية العنقود (MPI)' : 'Total Cluster Cores (MPI)'}</span>
               </div>
               <div className="text-lg font-bold text-sky-300">
-                {totalClusterCores} Cores
+                {isInitialClusterLoading ? (isAr ? 'جاري الفحص...' : 'Checking...') : `${totalClusterCores} Cores`}
               </div>
               <div className="text-[10px] text-slate-500 mt-0.5 font-sans">
                 {systemMetrics?.cpuCount

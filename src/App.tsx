@@ -760,7 +760,7 @@ export default function App() {
         },
         {
           id: 'industrial-wizard',
-          label: locale === 'ar' ? '??????? ??????? (3 ?????)' : 'Industrial Wizard (3-Step)',
+          label: locale === 'ar' ? 'المعالج الصناعي (3 خطوات)' : 'Industrial Wizard (3-Step)',
           icon: <Cpu className="h-3.5 w-3.5 text-sky-400" />,
           onClick: () => setIsIndustrialWizardOpen(true),
           disabled: isViewer,
@@ -985,20 +985,33 @@ export default function App() {
   }, [currentProject?.id]);
 
   const handleCreateIndustrialProject = useCallback(
-    async (project: ThesisProject, inputs: SimulationInputs) => {
+    async (
+      project: ThesisProject,
+      inputs: SimulationInputs,
+      cadAsset?: { name: string; base64: string } | null,
+    ) => {
       pendingWizardInputsRef.current = inputs;
       setIsIndustrialWizardOpen(false);
       await workspace.handleCreateNewProject(project);
       setSimulationInputs(inputs);
-      selectStep('physics');
+      if (cadAsset) {
+        cad.setUploadedCadStl(cadAsset);
+        selectStep('geometry');
+      } else {
+        selectStep('physics');
+      }
       notify(
         locale === 'ar'
-          ? `?? ????? ?????? ???????? "${project.title}" ??????? ???????? ?????? ? ???? ????? ???? ????????.`
-          : `Industrial case "${project.title}" configured with real physics inputs ? click Run to solve.`,
-        4500,
+          ? cadAsset
+            ? `تم تجهيز الحالة الصناعية مع تصميمك (${cadAsset.name}) — افحص الهندسة ثم اضغط تشغيل.`
+            : `تم تجهيز الحالة الصناعية "${project.title}" بمدخلات فيزيائية حقيقية — اضغط تشغيل لبدء المحاكاة.`
+          : cadAsset
+            ? `Industrial case ready with your CAD (${cadAsset.name}) — inspect geometry & click Run.`
+            : `Industrial case "${project.title}" configured with real physics inputs — click Run to solve.`,
+        5000,
       );
     },
-    [workspace, selectStep, locale, notify],
+    [workspace, cad, selectStep, locale, notify],
   );
 
   const missingInputs = getMissingSimulationInputs(simulationInputs);

@@ -1597,10 +1597,23 @@ def _extract_clean_version_line(binary: str, resolved: str, combined: str) -> Op
                 return f"Elmergrid {m2.group(1)}"
         return "installed"
 
-    # For other CLI tools (e.g. Gmsh): skip decorative separator lines (e.g. "==========")
-    if not non_sep_lines:
+    # Gmsh: '-version' prints e.g. '4.13.1' cleanly without treating '--version' as a filename
+    if bin_lower == "gmsh":
+        for ln in non_sep_lines:
+            low = ln.lower()
+            if "openblas" in low or low.startswith("error"):
+                continue
+            m = re.search(r"\b([0-9]+\.[0-9]+(?:\.[0-9]+)*)\b", ln)
+            if m:
+                return f"Gmsh {m.group(1)}"
+
+    # For other CLI tools: skip decorative separator & OpenBLAS thread warning lines
+    clean_lines = [ln for ln in non_sep_lines if "openblas" not in ln.lower() and "pthread_create" not in ln.lower()]
+    if not clean_lines:
+        clean_lines = non_sep_lines
+    if not clean_lines:
         return None
-    for ln in non_sep_lines:
+    for ln in clean_lines:
         if ln.lower().startswith("usage:"):
             continue
         if re.search(r"(version|\bv?\d+\.\d+|\belmer\b|\bccx\b|\bcalculix\b|\bgmsh\b)", ln, flags=re.I):
@@ -1613,7 +1626,9 @@ def _extract_clean_version_line(binary: str, resolved: str, combined: str) -> Op
 
 def _probe_binary_version(binary: str, args: Sequence[str] = ("--version",)) -> Dict[str, Any]:
     is_openfoam = binary in _OPENFOAM_BINARIES or binary.endswith("Foam")
-    env = _openfoam_env() if is_openfoam else None
+    env = dict(_openfoam_env()) if is_openfoam else dict(os.environ)
+    env["OPENBLAS_NUM_THREADS"] = "1"
+    env["OMP_NUM_THREADS"] = "1"
     resolved = _which_openfoam(binary, env=env) if is_openfoam else shutil.which(binary)
     if not resolved:
         return {"available": False, "path": None, "version": None}
@@ -1654,7 +1669,7 @@ def probe_worker_capabilities() -> Dict[str, Any]:
         "openfoam_buoyantSimpleFoam": _probe_binary_version("buoyantSimpleFoam", ("-help",)),
         "openfoam_foamToVTK": _probe_binary_version("foamToVTK", ("-help",)),
         "calculix": _probe_binary_version("ccx", ("-v",)),
-        "gmsh": _probe_binary_version("gmsh", ("--version",)),
+        "gmsh": _probe_binary_version("gmsh", ("-version",)),
         "elmer": _probe_binary_version("ElmerSolver", ("--version",)),
         "elmer_grid": _probe_binary_version("ElmerGrid", ("--help",)),
     }
