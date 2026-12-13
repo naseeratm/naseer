@@ -26,6 +26,7 @@ import {
   Download,
   Sparkles,
   Target,
+  Shield,
 } from 'lucide-react';
 import {
   ThesisProject,
@@ -61,6 +62,8 @@ import { useEnterpriseSession } from './hooks/useEnterpriseSession';
 import { EnterpriseLoginGate } from './components/EnterpriseLoginGate';
 import { IndustrialTurnkeyWizard } from './components/IndustrialTurnkeyWizard';
 import { PreFlightPhysicsBanner } from './components/PreFlightPhysicsBanner';
+import { InteractiveUserManualModal } from './components/InteractiveUserManualModal';
+import { CertifiedDossierModal } from './components/CertifiedDossierModal';
 import { useProjectWorkspace } from './hooks/useProjectWorkspace';
 import { useCadPreparation } from './hooks/useCadPreparation';
 import { useSolverExecution } from './hooks/useSolverExecution';
@@ -170,6 +173,8 @@ export default function App() {
   const [isProjectsLibraryOpen, setIsProjectsLibraryOpen] = useState<boolean>(false);
   const [isCloudModalOpen, setIsCloudModalOpen] = useState<boolean>(false);
   const [isAuditModalOpen, setIsAuditModalOpen] = useState<boolean>(false);
+  const [isUserManualOpen, setIsUserManualOpen] = useState<boolean>(false);
+  const [isCertifiedDossierOpen, setIsCertifiedDossierOpen] = useState<boolean>(false);
   const [isMeshGeneratorOpen, setIsMeshGeneratorOpen] = useState<boolean>(false);
   const [isEnterpriseModalOpen, setIsEnterpriseModalOpen] = useState<boolean>(false);
 
@@ -820,6 +825,13 @@ export default function App() {
       label: t.menuTools,
       items: [
         {
+          id: 'user-manual',
+          label: locale === 'ar' ? 'دليل الباحث والمهندس (PDF)' : 'Researcher & Engineer Manual (PDF)',
+          icon: <FileText className="h-3.5 w-3.5 text-sky-400" />,
+          onClick: () => setIsUserManualOpen(true),
+          title: 'Open interactive step-by-step platform manual with PDF export',
+        },
+        {
           id: 'wizard',
           label: t.ductWizard,
           icon: <FlaskConical className="h-3.5 w-3.5 text-emerald-400" />,
@@ -883,6 +895,14 @@ export default function App() {
       id: 'export',
       label: t.menuExport,
       items: [
+        {
+          id: 'certified-dossier',
+          label: locale === 'ar' ? 'شهادة الاعتماد الهندسي (SHA-256)' : 'Certified Engineering Dossier (SHA-256)',
+          icon: <Shield className="h-3.5 w-3.5 text-emerald-400" />,
+          onClick: () => setIsCertifiedDossierOpen(true),
+          disabled: !hasProject,
+          title: 'Issue tamper-evident SHA-256 certified engineering report for a completed live solve',
+        },
         {
           id: 'solver-zip',
           label: t.solverZip,
@@ -1125,6 +1145,7 @@ export default function App() {
                 onOpenUploadModal={() => setIsUploadModalOpen(true)}
                 onOpenCloudSettings={isAdmin ? () => setIsCloudModalOpen(true) : undefined}
                 onOpenAuditModal={() => setIsAuditModalOpen(true)}
+                onOpenUserManual={() => setIsUserManualOpen(true)}
                 onOpenMeshGenerator={() => setIsMeshGeneratorOpen(true)}
                 onOpenMaterialsModal={() => setIsMaterialsModalOpen(true)}
                 onOpenParametricSweep={() => setIsParametricSweepOpen(true)}
@@ -1669,6 +1690,25 @@ export default function App() {
             />
           </Suspense>
         </ErrorBoundary>
+      )}
+
+      {isUserManualOpen && (
+        <InteractiveUserManualModal
+          isOpen={isUserManualOpen}
+          locale={locale}
+          onClose={() => setIsUserManualOpen(false)}
+        />
+      )}
+
+      {isCertifiedDossierOpen && (
+        <CertifiedDossierModal
+          isOpen={isCertifiedDossierOpen}
+          locale={locale}
+          project={currentProject}
+          simulationInputs={simulationInputs}
+          userEmail={session.currentUser?.email}
+          onClose={() => setIsCertifiedDossierOpen(false)}
+        />
       )}
 
       {isAuditModalOpen && (

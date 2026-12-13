@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Loader2,
   Factory,
+  BookOpen,
 } from 'lucide-react';
 import { ThesisProject, IngestedFileItem } from '../types/thesis';
 import { generateLocalEngineeringProject } from '../utils/physicsEngine';
@@ -25,6 +26,7 @@ interface CleanWorkspaceHomeProps {
   onOpenUploadModal?: () => void;
   onOpenCloudSettings?: () => void;
   onOpenAuditModal?: () => void;
+  onOpenUserManual?: () => void;
   onOpenMeshGenerator?: () => void;
   onOpenMaterialsModal?: () => void;
   onOpenParametricSweep?: () => void;
@@ -110,6 +112,7 @@ export const CleanWorkspaceHome: React.FC<CleanWorkspaceHomeProps> = ({
   onOpenUploadModal,
   onOpenCloudSettings,
   onOpenAuditModal,
+  onOpenUserManual,
   onOpenMeshGenerator,
   onOpenMaterialsModal,
   onOpenParametricSweep,
@@ -191,16 +194,28 @@ export const CleanWorkspaceHome: React.FC<CleanWorkspaceHomeProps> = ({
           <span className="text-xs text-slate-400">{copy.subtitle}</span>
         </div>
 
-        {onOpenAuditModal && (
-          <button
-            type="button"
-            onClick={onOpenAuditModal}
-            className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:border-emerald-500/50 hover:text-emerald-200 whitespace-nowrap shrink-0"
-          >
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-            <span>{copy.benchmarksBtn}</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenUserManual && (
+            <button
+              type="button"
+              onClick={onOpenUserManual}
+              className="flex items-center gap-2 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-200 transition-colors hover:border-sky-400/60 hover:bg-sky-500/20 whitespace-nowrap shrink-0"
+            >
+              <BookOpen className="h-3.5 w-3.5 shrink-0" />
+              <span>{isRtl ? 'دليل الباحث والمهندس' : 'User Manual'}</span>
+            </button>
+          )}
+          {onOpenAuditModal && (
+            <button
+              type="button"
+              onClick={onOpenAuditModal}
+              className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:border-emerald-500/50 hover:text-emerald-200 whitespace-nowrap shrink-0"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+              <span>{copy.benchmarksBtn}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {onOpenIndustrialWizard && (
