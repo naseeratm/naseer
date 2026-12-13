@@ -652,7 +652,7 @@ export default function App() {
     geometry: [
       {
         id: 'import',
-        label: 'Import Model',
+        label: locale === 'ar' ? 'استيراد نموذج CAD' : 'Import Model',
         icon: <Upload className="h-3.5 w-3.5" />,
         onClick: () => setIsUploadModalOpen(true),
         disabled: isViewer,
@@ -662,7 +662,7 @@ export default function App() {
     mesh: [
       {
         id: 'generator',
-        label: 'Mesh Generator',
+        label: locale === 'ar' ? 'مولّد الشبكة (Gmsh)' : 'Mesh Generator',
         icon: <Grid3X3 className="h-3.5 w-3.5" />,
         onClick: () => setIsMeshGeneratorOpen(true),
         disabled: isViewer,
@@ -670,7 +670,7 @@ export default function App() {
       },
       {
         id: 'study',
-        label: 'Mesh Study (GCI)',
+        label: locale === 'ar' ? 'دراسة استقلالية الشبكة (GCI)' : 'Mesh Study (GCI)',
         icon: <Layers className="h-3.5 w-3.5" />,
         onClick: () => openDocument('mesh'),
       },
@@ -678,27 +678,21 @@ export default function App() {
     physics: [
       {
         id: 'wizard',
-        label: 'Duct & Nanofluid Wizard',
+        label: locale === 'ar' ? 'معالج القنوات والموائع النانوية' : 'Duct & Nanofluid Wizard',
         icon: <FlaskConical className="h-3.5 w-3.5 text-emerald-400" />,
         onClick: () => openDocument('wizard'),
         disabled: isViewer,
         title: isViewer ? t.badgeReadOnly : undefined,
       },
       {
-        id: 'setup',
-        label: 'Solver Setup',
-        icon: <Cpu className="h-3.5 w-3.5" />,
-        onClick: () => openDocument('overview'),
-      },
-      {
         id: 'materials',
-        label: 'Materials Database',
+        label: locale === 'ar' ? 'مكتبة المواد (38 مادة)' : 'Materials Database',
         icon: <Database className="h-3.5 w-3.5" />,
         onClick: () => setIsMaterialsModalOpen(true),
       },
       {
         id: 'sweep',
-        label: 'Parametric Sweep',
+        label: locale === 'ar' ? 'المسح البارامتري' : 'Parametric Sweep',
         icon: <Sliders className="h-3.5 w-3.5" />,
         onClick: () => setIsParametricSweepOpen(true),
         disabled: isViewer,
@@ -709,7 +703,7 @@ export default function App() {
     contacts: [
       {
         id: 'setup',
-        label: 'Interface Overview',
+        label: locale === 'ar' ? 'ملخص الأسطح المتلامسة' : 'Interface Overview',
         icon: <Cpu className="h-3.5 w-3.5" />,
         onClick: () => openDocument('overview'),
       },
@@ -717,7 +711,7 @@ export default function App() {
     solution: [
       {
         id: 'setup',
-        label: 'Solver Setup',
+        label: locale === 'ar' ? 'إعداد وتشغيل المحرك' : 'Solver Setup',
         icon: <Cpu className="h-3.5 w-3.5" />,
         onClick: () => openDocument('overview'),
       },
@@ -725,25 +719,25 @@ export default function App() {
     post: [
       {
         id: 'contours',
-        label: 'Contours & Vectors',
+        label: locale === 'ar' ? 'الكنتور والمتجهات (3D)' : 'Contours & Vectors',
         icon: <Palette className="h-3.5 w-3.5" />,
         onClick: () => openDocument('contours'),
       },
       {
         id: 'validation',
-        label: 'Validation',
+        label: locale === 'ar' ? 'التحقق والمطابقة' : 'Validation',
         icon: <ShieldCheck className="h-3.5 w-3.5" />,
         onClick: () => openDocument('validation'),
       },
       {
         id: 'tables',
-        label: 'Data Tables',
+        label: locale === 'ar' ? 'جداول البيانات' : 'Data Tables',
         icon: <TableIcon className="h-3.5 w-3.5" />,
         onClick: () => openDocument('tables'),
       },
       {
         id: 'report',
-        label: 'Certified Report',
+        label: locale === 'ar' ? 'التقرير الهندسي المعتمد' : 'Certified Report',
         icon: <FileText className="h-3.5 w-3.5" />,
         onClick: () => openDocument('report'),
       },
@@ -873,7 +867,7 @@ export default function App() {
         },
         {
           id: 'physics-ai',
-          label: 'Physics-AI Surrogate (GP + UQ)',
+          label: locale === 'ar' ? 'النموذج البديل الذكي (Physics-AI)' : 'Physics-AI Surrogate (GP + UQ)',
           icon: <Sparkles className="h-3.5 w-3.5 text-sky-400" />,
           onClick: () => openDocument('physics_ai'),
           disabled: !hasProject,
@@ -882,7 +876,7 @@ export default function App() {
         },
         {
           id: 'optimization',
-          label: 'Design Optimization (Pareto + Adjoint)',
+          label: locale === 'ar' ? 'التحسين التصميمي (Pareto + Adjoint)' : 'Design Optimization (Pareto + Adjoint)',
           icon: <Target className="h-3.5 w-3.5 text-emerald-400" />,
           onClick: () => openDocument('optimization'),
           disabled: !hasProject,
