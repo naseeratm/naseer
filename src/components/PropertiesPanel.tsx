@@ -1,5 +1,9 @@
 import React, { useState } from 'react';
 import {
+  getWizardFluidCatalog,
+  resolveFluidAtTemperature,
+} from '../utils/thermophysicalProperties';
+import {
   ChevronDown,
   ChevronRight,
   Upload,
@@ -301,6 +305,30 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   onResumeCheckpoint,
   locale = 'en',
 }) => {
+  const isArabicPanel = locale === 'ar';
+  const [autoThermoFluid, setAutoThermoFluid] = React.useState<'water_auto' | 'air_auto' | 'water_glycol_50'>('water_auto');
+  const [thermoAppliedBadge, setThermoAppliedBadge] = React.useState<string | null>(null);
+  const wizardFluidCatalog = React.useMemo(() => getWizardFluidCatalog(), []);
+
+  const handleApplyFluidPropsAtTemp = () => {
+    const rawT = Number(inputs.temperature);
+    const unit = String(inputs.temperatureUnit || 'C').toUpperCase();
+    let tempC = 25;
+    if (Number.isFinite(rawT)) {
+      if (unit.includes('K')) tempC = rawT - 273.15;
+      else if (unit.includes('F')) tempC = ((rawT - 32) * 5) / 9;
+      else tempC = rawT;
+    }
+    const evaluated = resolveFluidAtTemperature(autoThermoFluid, tempC, wizardFluidCatalog);
+    onInputsChange({
+      fluidDensity: String(evaluated.density),
+      dynamicViscosity: String(evaluated.viscosity),
+    });
+    setThermoAppliedBadge(
+      `${tempC.toFixed(1)} °C → ρ=${evaluated.density}, μ=${evaluated.viscosity}`,
+    );
+  };
+
   const t = STUDIO_I18N[locale];
   const localizedStepTitles: Record<WorkflowStep, string> = {
     geometry: t.stepGeometry,
@@ -397,6 +425,38 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           </Field>
           <NumberField id="in-fluid-rho" label="Fluid Density" unit="kg/m³" value={inputs.fluidDensity} placeholder="998.2" disabled={inputsLocked} onChange={(fluidDensity) => onInputsChange({ fluidDensity })} />
           <NumberField id="in-fluid-mu" label="Dyn. Viscosity" unit="Pa·s" value={inputs.dynamicViscosity} placeholder="0.001" disabled={inputsLocked} onChange={(dynamicViscosity) => onInputsChange({ dynamicViscosity })} />
+          <div className="rounded-lg border border-cyan-500/25 bg-cyan-950/20 px-2.5 py-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[10.5px] font-semibold text-cyan-200">
+              <span>{isArabicPanel ? 'تحديث ρ و μ تلقائياً حسب درجة الحرارة' : 'Auto-Evaluate ρ(T), μ(T) (NIST)'}</span>
+              <span className="font-mono text-[9.5px] text-cyan-400">
+                T={inputs.temperature || '25'} {inputs.temperatureUnit || '°C'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="Auto fluid correlation"
+                disabled={inputsLocked}
+                value={autoThermoFluid}
+                onChange={(e) => setAutoThermoFluid(e.target.value as 'water_auto' | 'air_auto' | 'water_glycol_50')}
+                className="flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-100"
+              >
+                <option value="water_auto">{isArabicPanel ? 'ماء نقي (Water)' : 'Pure Water'}</option>
+                <option value="air_auto">{isArabicPanel ? 'هواء قياسي (Air)' : 'Dry Air (1 atm)'}</option>
+                <option value="water_glycol_50">{isArabicPanel ? 'ماء-غلايكول 50/50' : 'Water-Glycol 50/50'}</option>
+              </select>
+              <button
+                type="button"
+                disabled={inputsLocked}
+                onClick={handleApplyFluidPropsAtTemp}
+                className="shrink-0 rounded border border-cyan-500/40 bg-cyan-600/25 px-2.5 py-1 text-[10.5px] font-semibold text-cyan-100 transition hover:bg-cyan-500/35 disabled:opacity-50"
+              >
+                {isArabicPanel ? 'تحديث الآن' : 'Apply at T'}
+              </button>
+            </div>
+            {thermoAppliedBadge && (
+              <div className="font-mono text-[10px] text-emerald-300">✓ {thermoAppliedBadge}</div>
+            )}
+          </div>
           <NumberField id="in-velocity" label="Inlet Velocity" unit="m/s" value={inputs.velocity} disabled={inputsLocked} onChange={(velocity) => onInputsChange({ velocity })} />
           <NumberField id="in-pressure" label="Operating Pres." unit="Pa" value={inputs.pressure} disabled={inputsLocked} onChange={(pressure) => onInputsChange({ pressure })} />
           <Field label="Temperature" htmlFor="in-temperature">
@@ -735,18 +795,56 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           {geometryComponent && <ReadRow label="Geometry" value={geometryComponent.details} />}
           {geometryComponent && <ReadRow label="Status" value={geometryComponent.status} />}
         </Section>
-        {patches.length > 0 && (
-          <Section title={`Detected CAD Faces (${patches.length})`}>
-            <div className="max-h-36 space-y-1 overflow-y-auto">
-              {patches.map((p) => (
-                <div key={p.id} className="flex items-center justify-between rounded border border-slate-800 bg-slate-950 px-2 py-1 text-[10.5px] font-mono text-slate-300">
-                  <span className="truncate">{p.name}</span>
-                  <span className="text-[9.5px] text-slate-500">{p.id}</span>
+        {patches.length > 0 && (() => {
+          const assignedNames = new Set(
+            (project.boundaryConditions || [])
+              .map((bc) => {
+                const rec = bc as unknown as Record<string, unknown>;
+                return String(rec.patchName ?? rec.faceName ?? rec.location ?? rec.name ?? '').trim().toLowerCase();
+              })
+              .filter(Boolean),
+          );
+          const assignedCount = patches.filter(
+            (pt) => assignedNames.has(pt.name.trim().toLowerCase()) || assignedNames.has(pt.id.trim().toLowerCase()),
+          ).length;
+          return (
+            <Section title={isArabicPanel ? `أسطح الـ CAD المكتشفة (${patches.length})` : `Detected CAD Faces (${patches.length})`}>
+              <div className="mb-2 rounded-lg border border-sky-500/30 bg-sky-950/25 px-2.5 py-2 text-[10.5px] leading-relaxed text-sky-100">
+                <div className="font-semibold text-sky-300">
+                  {isArabicPanel
+                    ? `تم تعيين ${assignedCount} من أصل ${patches.length} سطح`
+                    : `${assignedCount} of ${patches.length} CAD faces mapped`}
                 </div>
-              ))}
-            </div>
-          </Section>
-        )}
+                <div className="mt-0.5 text-slate-300">
+                  {isArabicPanel
+                    ? 'انتقل إلى خطوة الشروط الحدية (Boundary Conditions) من الشجرة الجانبية لتحديد المدخل والمخرج والجدران على هذه الأسطح.'
+                    : 'Open Boundary Conditions in the left tree to assign Inlet, Outlet, or Wall conditions directly to these CAD faces.'}
+                </div>
+              </div>
+              <div className="max-h-40 space-y-1 overflow-y-auto">
+                {patches.map((pt) => {
+                  const isAssigned =
+                    assignedNames.has(pt.name.trim().toLowerCase()) ||
+                    assignedNames.has(pt.id.trim().toLowerCase());
+                  return (
+                    <div key={pt.id} className="flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950 px-2 py-1 text-[10.5px] font-mono text-slate-300">
+                      <span className="truncate">{pt.name}</span>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-sans font-semibold ${
+                          isAssigned
+                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {isAssigned ? (isArabicPanel ? 'معيّن' : 'Assigned') : pt.id}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </Section>
+          );
+        })()}
         {(cadAssembly || cadPrepBusy || cadPrepError) && (
           <Section title="OpenCASCADE CAD Preparation">
             {cadPrepBusy && (
