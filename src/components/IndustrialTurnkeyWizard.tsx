@@ -24,6 +24,12 @@ import {
   type SimulationTypeOption,
 } from '../types/studio';
 import type { StudioLocale } from '../utils/i18n';
+import {
+  getWizardFluidCatalog,
+  getWizardSolidCatalog,
+  resolveFluidAtTemperature,
+  resolveSolidById,
+} from '../utils/thermophysicalProperties';
 
 export type IndustrialTrackId =
   | 'heat_exchanger'
@@ -41,130 +47,6 @@ interface IndustrialTurnkeyWizardProps {
     cadAsset?: { name: string; base64: string } | null,
   ) => void | Promise<void>;
 }
-
-interface FluidPreset {
-  id: string;
-  labelEn: string;
-  labelAr: string;
-  density: number;
-  viscosity: number;
-  k: number;
-  cp: number;
-  vaporPressurePa: number;
-}
-
-interface SolidPreset {
-  id: string;
-  labelEn: string;
-  labelAr: string;
-  density: number;
-  youngModulusPa: number;
-  poissonRatio: number;
-  yieldMpa: number;
-  k: number;
-  cp: number;
-}
-
-const FLUID_PRESETS: Record<string, FluidPreset> = {
-  water_20c: {
-    id: 'water_20c',
-    labelEn: 'Water (20 °C)',
-    labelAr: 'ماء نقي (20 °م)',
-    density: 998.2,
-    viscosity: 0.001003,
-    k: 0.6,
-    cp: 4182,
-    vaporPressurePa: 2338,
-  },
-  air_20c: {
-    id: 'air_20c',
-    labelEn: 'Air (20 °C, 1 atm)',
-    labelAr: 'هواء قياسي (20 °م)',
-    density: 1.204,
-    viscosity: 1.825e-5,
-    k: 0.0251,
-    cp: 1007,
-    vaporPressurePa: 0,
-  },
-  thermal_oil: {
-    id: 'thermal_oil',
-    labelEn: 'Industrial Thermal Oil (60 °C)',
-    labelAr: 'زيت حراري صناعي (60 °م)',
-    density: 850,
-    viscosity: 0.012,
-    k: 0.135,
-    cp: 2050,
-    vaporPressurePa: 120,
-  },
-  water_glycol_50: {
-    id: 'water_glycol_50',
-    labelEn: 'Water-Glycol 50/50 Coolant',
-    labelAr: 'سائل تبريد ماء-غلايكول 50/50',
-    density: 1068,
-    viscosity: 0.0034,
-    k: 0.415,
-    cp: 3320,
-    vaporPressurePa: 1850,
-  },
-};
-
-const SOLID_PRESETS: Record<string, SolidPreset> = {
-  steel_a36: {
-    id: 'steel_a36',
-    labelEn: 'Structural Steel (ASTM A36)',
-    labelAr: 'فولاذ إنشائي (ASTM A36)',
-    density: 7850,
-    youngModulusPa: 200e9,
-    poissonRatio: 0.3,
-    yieldMpa: 250,
-    k: 50.2,
-    cp: 490,
-  },
-  vessel_sa516: {
-    id: 'vessel_sa516',
-    labelEn: 'Pressure Vessel Steel (ASME SA-516 Gr.70)',
-    labelAr: 'فولاذ أوعية الضغط (ASME SA-516 Gr.70)',
-    density: 7850,
-    youngModulusPa: 205e9,
-    poissonRatio: 0.29,
-    yieldMpa: 260,
-    k: 45,
-    cp: 486,
-  },
-  stainless_316l: {
-    id: 'stainless_316l',
-    labelEn: 'Stainless Steel 316L',
-    labelAr: 'فولاذ مقاوم للصدأ (316L)',
-    density: 8000,
-    youngModulusPa: 193e9,
-    poissonRatio: 0.28,
-    yieldMpa: 205,
-    k: 16.3,
-    cp: 500,
-  },
-  aluminum_6061: {
-    id: 'aluminum_6061',
-    labelEn: 'Aluminum Alloy 6061-T6',
-    labelAr: 'سبيكة ألمنيوم (6061-T6)',
-    density: 2700,
-    youngModulusPa: 68.9e9,
-    poissonRatio: 0.33,
-    yieldMpa: 276,
-    k: 167,
-    cp: 896,
-  },
-  copper_c110: {
-    id: 'copper_c110',
-    labelEn: 'Electrolytic Copper (C110)',
-    labelAr: 'نحاس حراري عالي التوصيل (C110)',
-    density: 8940,
-    youngModulusPa: 117e9,
-    poissonRatio: 0.34,
-    yieldMpa: 210,
-    k: 391,
-    cp: 385,
-  },
-};
 
 type MeshQualityTier = 'fast' | 'standard' | 'fine';
 
@@ -216,15 +98,18 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
   const [hxHeatFlux, setHxHeatFlux] = useState('25000');
   const [hxMultiRegion, setHxMultiRegion] = useState(false);
   const [hxSolidThickness, setHxSolidThickness] = useState('0.005');
-  const [hxFluidId, setHxFluidId] = useState('water_20c');
-  const [hxSolidId, setHxSolidId] = useState('aluminum_6061');
+  const fluidCatalog = useMemo(() => getWizardFluidCatalog(), []);
+  const solidCatalog = useMemo(() => getWizardSolidCatalog(), []);
+  const [hxFluidId, setHxFluidId] = useState('water_auto');
+  const [hxSolidId, setHxSolidId] = useState('mat_aluminum_6061');
 
   // Track 2: Pump / Valve / Pipe Network
   const [pipeLength, setPipeLength] = useState('1.00');
   const [pipeDiameter, setPipeDiameter] = useState('0.10');
   const [pipeVelocity, setPipeVelocity] = useState('2.5');
   const [pipePressurePa, setPipePressurePa] = useState('150000');
-  const [pipeFluidId, setPipeFluidId] = useState('water_20c');
+  const [pipeFluidId, setPipeFluidId] = useState('water_auto');
+  const [pipeTempC, setPipeTempC] = useState('25');
   const [pipeMrfEnabled, setPipeMrfEnabled] = useState(false);
   const [pipeMrfRpm, setPipeMrfRpm] = useState('1450');
 
@@ -234,7 +119,7 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
   const [pvDepth, setPvDepth] = useState('0.20');
   const [pvPressureMpa, setPvPressureMpa] = useState('2.5');
   const [pvSupport, setPvSupport] = useState<'cantilever' | 'simply_supported' | 'fixed_both'>('fixed_both');
-  const [pvSolidId, setPvSolidId] = useState('vessel_sa516');
+  const [pvSolidId, setPvSolidId] = useState('mat_sa516_gr70');
   const [pvNonlinearPlastic, setPvNonlinearPlastic] = useState(false);
 
   // Track 4: Battery / Power Electronics Thermal
@@ -245,7 +130,7 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
   const [batHotSideC, setBatHotSideC] = useState('65');
   const [batHeatFlux, setBatHeatFlux] = useState('8000');
   const [batConvectionH, setBatConvectionH] = useState('120');
-  const [batSolidId, setBatSolidId] = useState('aluminum_6061');
+  const [batSolidId, setBatSolidId] = useState('mat_aluminum_6061');
   const [batTransient, setBatTransient] = useState(false);
 
   useEffect(() => {
@@ -308,6 +193,18 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
   );
 
   // Compute deterministic physics configuration & pre-flight analytical estimates (ZERO fabricated solver results)
+  const liveFluidEval = useMemo(() => {
+    if (track === 'heat_exchanger') {
+      const t = Number.isFinite(Number(hxInletTempC)) ? Number(hxInletTempC) : 25;
+      return { tempC: t, fluid: resolveFluidAtTemperature(hxFluidId, t, fluidCatalog) };
+    }
+    if (track === 'pump_pipe') {
+      const t = Number.isFinite(Number(pipeTempC)) ? Number(pipeTempC) : 25;
+      return { tempC: t, fluid: resolveFluidAtTemperature(pipeFluidId, t, fluidCatalog) };
+    }
+    return null;
+  }, [track, hxFluidId, hxInletTempC, pipeFluidId, pipeTempC, fluidCatalog]);
+
   const generated = useMemo(() => {
     const div = MESH_DIVISOR[meshTier];
     const cleanNum = (v: string, fallback: number) => {
@@ -323,8 +220,8 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
       const tinC = Number.isFinite(Number(hxInletTempC)) ? Number(hxInletTempC) : 25;
       const tinK = Number((tinC + 273.15).toFixed(2));
       const qFlux = cleanNum(hxHeatFlux, 25000);
-      const fluid = FLUID_PRESETS[hxFluidId] || FLUID_PRESETS.water_20c;
-      const solid = SOLID_PRESETS[hxSolidId] || SOLID_PRESETS.aluminum_6061;
+      const fluid = resolveFluidAtTemperature(hxFluidId, tinC, fluidCatalog);
+      const solid = resolveSolidById(hxSolidId, solidCatalog, 'mat_aluminum_6061');
       const dh = (2 * H * W) / (H + W);
       const re = (fluid.density * U * dh) / fluid.viscosity;
       const isTurbulent = re >= 2300;
@@ -414,7 +311,8 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
       const D = cleanNum(pipeDiameter, 0.1);
       const U = cleanNum(pipeVelocity, 2.5);
       const P = cleanNum(pipePressurePa, 150000);
-      const fluid = FLUID_PRESETS[pipeFluidId] || FLUID_PRESETS.water_20c;
+      const pipeTinC = Number.isFinite(Number(pipeTempC)) ? Number(pipeTempC) : 25;
+      const fluid = resolveFluidAtTemperature(pipeFluidId, pipeTinC, fluidCatalog);
       const re = (fluid.density * U * D) / fluid.viscosity;
       const isTurbulent = re >= 2300;
       const turbModel = isTurbulent ? 'kOmegaSST' : 'laminar';
@@ -500,7 +398,7 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
       const H = cleanNum(pvHeight, 0.2);
       const W = cleanNum(pvDepth, 0.2);
       const pMpa = cleanNum(pvPressureMpa, 2.5);
-      const solid = SOLID_PRESETS[pvSolidId] || SOLID_PRESETS.vessel_sa516;
+      const solid = resolveSolidById(pvSolidId, solidCatalog, 'mat_sa516_gr70');
       const meshSize = Number((Math.min(L, H) / Math.max(5, div / 3)).toPrecision(3));
 
       const inputs: SimulationInputs = {
@@ -579,7 +477,7 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
     const hotK = Number((hotC + 273.15).toFixed(2));
     const qFlux = cleanNum(batHeatFlux, 8000);
     const hConv = cleanNum(batConvectionH, 120);
-    const solid = SOLID_PRESETS[batSolidId] || SOLID_PRESETS.aluminum_6061;
+    const solid = resolveSolidById(batSolidId, solidCatalog, 'mat_aluminum_6061');
     const biot = (hConv * (Dz / 2)) / solid.k;
     const alphaMm2s = (solid.k / (solid.density * solid.cp)) * 1e6;
     const meshSize = Number((Math.min(Wx, Hy) / Math.max(6, div / 2)).toPrecision(3));
@@ -671,6 +569,9 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
     pipeVelocity,
     pipePressurePa,
     pipeFluidId,
+    pipeTempC,
+    fluidCatalog,
+    solidCatalog,
     pipeMrfEnabled,
     pipeMrfRpm,
     pvLength,
@@ -916,7 +817,7 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
                   <div>
                     <label className="mb-1 block text-xs text-slate-400">{isAr ? 'المائع المبرّد' : 'Coolant Fluid'}</label>
                     <select value={hxFluidId} onChange={(e) => setHxFluidId(e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white">
-                      {Object.values(FLUID_PRESETS).map((f) => (
+                      {fluidCatalog.map((f) => (
                         <option key={f.id} value={f.id}>{isAr ? f.labelAr : f.labelEn}</option>
                       ))}
                     </select>
@@ -924,7 +825,7 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
                   <div>
                     <label className="mb-1 block text-xs text-slate-400">{isAr ? 'مادة الجدار الصلب' : 'Solid Wall Material'}</label>
                     <select value={hxSolidId} onChange={(e) => setHxSolidId(e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white">
-                      {Object.values(SOLID_PRESETS).map((s) => (
+                      {solidCatalog.map((s) => (
                         <option key={s.id} value={s.id}>{isAr ? s.labelAr : s.labelEn}</option>
                       ))}
                     </select>
@@ -973,7 +874,7 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
                   <div>
                     <label className="mb-1 block text-xs text-slate-400">{isAr ? 'المائع العامل' : 'Working Fluid'}</label>
                     <select value={pipeFluidId} onChange={(e) => setPipeFluidId(e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white">
-                      {Object.values(FLUID_PRESETS).map((f) => (
+                      {fluidCatalog.map((f) => (
                         <option key={f.id} value={f.id}>{isAr ? f.labelAr : f.labelEn}</option>
                       ))}
                     </select>
@@ -1014,7 +915,7 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
                   <div>
                     <label className="mb-1 block text-xs text-slate-400">{isAr ? 'المادة الهندسية' : 'Structural Material'}</label>
                     <select value={pvSolidId} onChange={(e) => setPvSolidId(e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white">
-                      {Object.values(SOLID_PRESETS).map((s) => (
+                      {solidCatalog.map((s) => (
                         <option key={s.id} value={s.id}>{isAr ? s.labelAr : s.labelEn}</option>
                       ))}
                     </select>
@@ -1061,7 +962,7 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
                   <div>
                     <label className="mb-1 block text-xs text-slate-400">{isAr ? 'مادة المشتت / الهيكل' : 'Cold-Plate / Housing Material'}</label>
                     <select value={batSolidId} onChange={(e) => setBatSolidId(e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white">
-                      {Object.values(SOLID_PRESETS).map((s) => (
+                      {solidCatalog.map((s) => (
                         <option key={s.id} value={s.id}>{isAr ? s.labelAr : s.labelEn}</option>
                       ))}
                     </select>
@@ -1152,6 +1053,47 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
                 </div>
                 {cadReadError && <p className="mt-2 text-xs text-rose-400">{cadReadError}</p>}
               </div>
+
+              {liveFluidEval && (
+                <div className="rounded-xl border border-cyan-500/30 bg-cyan-950/20 px-4 py-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-semibold text-cyan-200">
+                      <Droplets className="h-4 w-4 text-cyan-400" />
+                      <span>
+                        {isAr
+                          ? `الخواص الفيزيائية المحسوبة عند ${liveFluidEval.tempC} °م`
+                          : `Evaluated Fluid Properties at ${liveFluidEval.tempC} °C`}
+                      </span>
+                      <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] text-cyan-300">
+                        {liveFluidEval.fluid.tempDependent
+                          ? isAr ? 'تحديث تلقائي NIST/ASHRAE' : 'Auto ρ(T), μ(T)'
+                          : isAr ? 'خواص مرجعية من المكتبة' : 'Library Reference'}
+                      </span>
+                    </div>
+                    {track === 'pump_pipe' && (
+                      <label className="flex items-center gap-1.5 text-[11px] text-slate-300">
+                        <span>{isAr ? 'حرارة المائع (°م):' : 'Fluid Temp (°C):'}</span>
+                        <input
+                          type="number"
+                          step="1"
+                          value={pipeTempC}
+                          onChange={(e) => setPipeTempC(e.target.value)}
+                          className="w-20 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-xs text-white"
+                        />
+                      </label>
+                    )}
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-3 font-mono text-[11px] text-slate-200">
+                    <span>ρ = <strong className="text-white">{liveFluidEval.fluid.density}</strong> kg/m³</span>
+                    <span>μ = <strong className="text-white">{liveFluidEval.fluid.viscosity}</strong> Pa·s</span>
+                    <span>k = <strong className="text-white">{liveFluidEval.fluid.k}</strong> W/(m·K)</span>
+                    <span>cp = <strong className="text-white">{liveFluidEval.fluid.cp}</strong> J/(kg·K)</span>
+                    {liveFluidEval.fluid.vaporPressurePa > 0 && (
+                      <span>Pv = <strong className="text-amber-300">{(liveFluidEval.fluid.vaporPressurePa / 1000).toFixed(2)}</strong> kPa</span>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Real-time Analytical Pre-Flight Physics Bar */}
               <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-4">
