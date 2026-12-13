@@ -12,6 +12,7 @@ import {
 import type { ThesisProject } from '../types/thesis';
 import type { SimulationInputs } from '../types/studio';
 import type { StudioLocale } from '../utils/i18n';
+import { extractPhysicsVerification } from '../utils/physicsVerification';
 
 interface CertifiedDossierModalProps {
   isOpen: boolean;
@@ -98,8 +99,9 @@ export const CertifiedDossierModal: React.FC<CertifiedDossierModalProps> = ({
     const hasEmpirical = Boolean(norm || run || completedJob);
     if (!hasEmpirical) return null;
 
-    const kpis: Array<{ label: string; value: string }> = [];
-    if (norm && typeof norm === 'object') {
+    const verif = extractPhysicsVerification(project);
+    const kpis: Array<{ label: string; value: string }> = [...verif.sealedKpis];
+    if (kpis.length === 0 && norm && typeof norm === 'object') {
       const rec = norm as unknown as Record<string, unknown>;
       for (const [k, v] of Object.entries(rec)) {
         if (typeof v === 'number' && Number.isFinite(v)) {

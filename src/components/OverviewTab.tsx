@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useState, useEffect } from 'react';
+import { PhysicsVerificationCard } from './PhysicsVerificationCard';
 import {
   Layers,
   Settings,
@@ -1325,7 +1326,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       </div>
 
       {/* Material Mass Balance Visualization (Inlet vs Outlet Conservation Check) */}
-      {isFluidMassBalanceApplicable && (
+      <PhysicsVerificationCard project={project} locale={isAr ? 'ar' : 'en'} />
+
+              {isFluidMassBalanceApplicable && (
         <div className="bg-slate-900/85 rounded-xl border border-slate-800 p-5 shadow-lg space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
             <div className="flex items-center gap-2.5">
