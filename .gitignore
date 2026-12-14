@@ -28,3 +28,7 @@ public/assets/aistudio/
 
 # Local database backups
 backups/
+
+# AI Studio / Bun auto-generated lockfiles
+bun.lock
+bun.lockb

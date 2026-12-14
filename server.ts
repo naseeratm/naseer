@@ -58,9 +58,24 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: http: https:; worker-src 'self' blob:;");
   const isProd = process.env.NASEER_ENV === 'production' || process.env.NODE_ENV === 'production';
   const isApi = (req.path || '').startsWith('/api/');
+  const frameAncestors =
+    isProd || isApi
+      ? "frame-ancestors 'none'"
+      : "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com https://*.googleusercontent.com https://*.run.app";
+  const styleSrc =
+    isProd || isApi
+      ? "style-src 'self' 'unsafe-inline'"
+      : "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com";
+  const fontSrc =
+    isProd || isApi
+      ? "font-src 'self' data:"
+      : "font-src 'self' data: https://fonts.gstatic.com";
+  res.setHeader(
+    'Content-Security-Policy',
+    `default-src 'self'; base-uri 'self'; object-src 'none'; ${frameAncestors}; script-src 'self' 'unsafe-inline'; ${styleSrc}; img-src 'self' data: blob:; ${fontSrc}; connect-src 'self' ws: wss: http: https:; worker-src 'self' blob:;`,
+  );
   if (isProd || isApi) {
     res.setHeader('X-Frame-Options', 'DENY');
   }
