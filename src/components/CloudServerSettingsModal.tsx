@@ -338,7 +338,7 @@ curl http://127.0.0.1:8000/api/cluster/status`;
               </p>
             </div>
           </div>
-          <button
+          <button type="button"
             onClick={onClose}
             className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
             title={isAr ? 'إغلاق' : 'Close'}
@@ -562,8 +562,9 @@ curl http://127.0.0.1:8000/api/cluster/status`;
                   onClick={() => setFormData((prev) => ({ ...prev, backendUrl: 'http://192.168.1.100:8000' }))}
                   className="px-2 py-0.5 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  {isAr ? 'خادم سحابي خارجي (Cloud VM)' : 'External Cloud VM'}
+                  {isAr ? 'خادم مصنع محلي (LAN)' : 'On-Prem LAN Server'}
                 </button>
+                <button type="button" disabled={readOnly} onClick={() => setFormData((p) => ({ ...p, backendUrl: 'https://cae.yourdomain.com' }))} className="px-2 py-0.5 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-500/40 disabled:opacity-40">{isAr ? 'خادم سحابي (HTTPS)' : 'Cloud VPS (HTTPS)'}</button>
               </div>
             </div>
 
@@ -843,14 +844,14 @@ curl http://127.0.0.1:8000/api/cluster/status`}
 
         {/* Modal Footer */}
         <div className="p-4 border-t border-slate-800 bg-slate-900/90 flex items-center justify-between">
-          <button
+          <button type="button"
             onClick={onClose}
             className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
           >
             {isAr ? 'إلغاء' : 'Cancel'}
           </button>
           <div className="flex items-center gap-2">
-            <button
+            <button type="button"
               onClick={handleSave}
               disabled={readOnly}
               title={readOnly ? (isAr ? 'وضع المشاهد لا يسمح بتعديل إعدادات العنقود' : 'Viewer role cannot modify HPC workspace configuration') : undefined}

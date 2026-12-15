@@ -666,16 +666,17 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                 MODE: {security.auth_mode.toUpperCase()}
               </span>
             )}
-            <button
+            <button type="button"
               onClick={refreshAll}
               disabled={loading}
               className="rounded border border-slate-700 bg-slate-800/80 p-1.5 text-slate-300 hover:bg-slate-700 disabled:opacity-50"
-              title="Refresh live status from Docker FastAPI"
+              title={locale === 'ar' ? 'تحديث الحالة من الخادم' : 'Refresh live status from Docker FastAPI'}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
-            <button
+            <button type="button"
               onClick={onClose}
+              aria-label={locale === 'ar' ? 'إغلاق' : 'Close'}
               className="rounded border border-slate-700 bg-slate-800/80 p-1.5 text-slate-400 hover:text-slate-100"
             >
               <X className="h-4 w-4" />
@@ -686,7 +687,7 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
         {/* Tab Bar */}
         <div className="flex items-center gap-1 border-b border-slate-800 bg-slate-900/90 px-5 pt-2">
           {tabs.map((tab) => (
-            <button
+            <button type="button"
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
               className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
@@ -766,7 +767,7 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                       </div>
                     </div>
                   </div>
-                  <button
+                  <button type="button"
                     onClick={() => {
                       void handleSignOutWithRevocation();
                     }}
@@ -836,9 +837,10 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                   </div>
                   <button
                     type="submit"
-                    className="rounded bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500"
+                    disabled={loading}
+                    className="disabled:opacity-50 rounded bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500"
                   >
-                    Claim Administrator Account
+                    {locale === 'ar' ? 'تأسيس حساب المدير' : 'Claim Administrator Account'}
                   </button>
                 </form>
               ) : (
@@ -871,9 +873,10 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                   </div>
                   <button
                     type="submit"
-                    className="rounded bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500"
+                    disabled={loading}
+                    className="disabled:opacity-50 rounded bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500"
                   >
-                    Sign In
+                    {locale === 'ar' ? 'تسجيل الدخول' : 'Sign In'}
                   </button>
                 </form>
               )}
@@ -922,9 +925,10 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                     </select>
                     <button
                       type="submit"
-                      className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                      disabled={loading}
+                      className="disabled:opacity-50 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
                     >
-                      Add Member
+                      {locale === 'ar' ? 'إضافة عضو' : 'Add Member'}
                     </button>
                   </form>
 
@@ -1079,9 +1083,10 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                     />
                     <button
                       type="submit"
-                      className="rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500"
+                      disabled={loading}
+                      className="disabled:opacity-50 rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500"
                     >
-                      Update Password
+                      {locale === 'ar' ? 'تحديث كلمة المرور' : 'Update Password'}
                     </button>
                   </div>
                 </form>
@@ -1158,7 +1163,8 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                       />
                       <button
                         type="submit"
-                        className="rounded bg-sky-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+                        disabled={loading}
+                        className="disabled:opacity-50 rounded bg-sky-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
                       >
                         Save Plan
                       </button>
@@ -1216,7 +1222,8 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                       />
                       <button
                         type="submit"
-                        className="rounded bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                        disabled={loading}
+                        className="disabled:opacity-50 rounded bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
                       >
                         Set MB Cap
                       </button>
@@ -1360,7 +1367,7 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                       {storage?.endpoint && <span>Endpoint: {storage.endpoint}</span>}
                     </div>
                   </div>
-                  <button
+                  <button type="button"
                     onClick={handleArchiveLatestJob}
                     disabled={!lastTaskId || archiving}
                     className="flex items-center gap-1.5 rounded bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
@@ -1450,7 +1457,7 @@ export const EnterpriseAdminModal: React.FC<EnterpriseAdminModalProps> = ({
                     <div className="text-xs font-semibold text-slate-100">{pack.title}</div>
                     <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">{pack.desc}</p>
                   </div>
-                  <button
+                  <button type="button"
                     onClick={() => handleDownloadPack(pack.id, pack.filename)}
                     className="mt-4 flex items-center justify-center gap-1.5 rounded border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-300 hover:bg-sky-500/20"
                   >

@@ -1160,7 +1160,7 @@ export default function App() {
               <PreFlightPhysicsBanner
                 inputs={simulationInputs}
                 locale={locale}
-                readOnly={isViewer}
+                readOnly={isViewer || solver.isSolverRunning}
                 onApplyPatch={(patch, msg) => {
                   setSimulationInputs((prev) => ({ ...prev, ...patch }));
                   if (msg) notify(msg, 3500);
@@ -1177,6 +1177,7 @@ export default function App() {
                     title={t.viewportTitles[activeStep]}
                     subtitle={`${currentProject.title} · ${currentProject.field}`}
                     field={currentProject.field}
+                    readOnly={isViewer || solver.isSolverRunning}
                     locale={locale}
                     showMeshOverlay={activeStep === 'mesh'}
                     vtkData={currentProject.normalizedSolverResult?.vtkData ?? null}
@@ -1229,7 +1230,7 @@ export default function App() {
                               <span className="text-[12px] font-semibold text-slate-200">
                                 {t.documentTitles[activeTab]}
                               </span>
-                              <button
+                              <button type="button"
                                 onClick={() => setDocumentOpen(false)}
                                 className="flex h-6 items-center gap-1 rounded border border-slate-700 px-2 text-[11px] text-slate-300 hover:bg-slate-800 hover:text-white"
                               >
@@ -1315,7 +1316,7 @@ export default function App() {
                                     />
                                   )}
 
-                                  {activeTab === 'tables' && <TablesTab project={currentProject} locale={locale} />}
+                                  {activeTab === 'tables' && <TablesTab project={currentProject} readOnly={isViewer} locale={locale} />}
 
                                   {activeTab === 'overview' && (
                                     <OverviewTab
@@ -1594,6 +1595,7 @@ export default function App() {
               onClose={() => setIsNewProjectModalOpen(false)}
               onCreateProject={workspace.handleCreateNewProject}
               onOpenMeshGenerator={() => setIsMeshGeneratorOpen(true)}
+              locale={locale}
             />
           </Suspense>
         </ErrorBoundary>

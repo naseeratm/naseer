@@ -167,7 +167,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
         type="button"
         onClick={onHome}
         className="flex shrink-0 items-center gap-2 whitespace-nowrap pr-1 text-left"
-        title="Back to start page"
+        title={locale === 'ar' ? 'العودة إلى الصفحة الرئيسية' : 'Back to start page'}
       >
         <span className="flex h-6 w-6 items-center justify-center rounded bg-gradient-to-br from-sky-500 to-indigo-600 shadow shadow-sky-500/30">
           <Box className="h-3.5 w-3.5 text-white" />
@@ -294,7 +294,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           <button
             type="button"
             onClick={onOpenClusterMonitor}
-            title="Open HPC Cluster Telemetry, Parallel Workers & Cloud Scaling Setup"
+            title={locale === 'ar' ? 'إعدادات عنقود الحوسبة والسحابة والمراقبة' : 'Open HPC Cluster Telemetry, Parallel Workers & Cloud Scaling Setup'}
             className={`flex h-7 items-center gap-1.5 rounded border px-2 text-[11px] font-mono tabular-nums transition-colors ${
               clusterOnline
                 ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-300 hover:bg-emerald-950/60'
@@ -325,7 +325,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
         )}
 
         {(onOpenEnterprise || currentUser?.authenticated) && (
-          <div className="hidden items-center gap-1 xl:flex">
+          <div className="hidden items-center gap-1 md:flex">
             <button
               type="button"
               onClick={onOpenEnterprise}
@@ -357,7 +357,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
               <button
                 type="button"
                 onClick={onSignOut}
-                title="Sign out of Enterprise session"
+                title={locale === 'ar' ? 'تسجيل الخروج' : 'Sign out of Enterprise session'}
                 className="flex h-7 w-7 items-center justify-center rounded border border-slate-700 bg-slate-900 text-slate-400 hover:border-rose-500/50 hover:text-rose-300"
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -393,7 +393,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             disabled={!canRun || isRunning || isReadOnlyViewer}
             title={
               isReadOnlyViewer
-                ? 'Viewer role is read-only — Engineer or Admin role required to run simulations'
+                ? locale === 'ar' ? 'دور المشاهد للقراءة فقط — يلزم دور مهندس أو مدير للتشغيل' : 'Viewer role is read-only — Engineer or Admin role required to run simulations'
                 : !canRun
                   ? runDisabledReason
                   : tr.runSimulation
@@ -408,7 +408,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
               type="button"
               onClick={onCancel}
               disabled={isReadOnlyViewer}
-              title="Cancel the running simulation"
+              title={locale === 'ar' ? 'إيقاف المحاكاة الجارية' : 'Cancel the running simulation'}
               className="flex h-7 items-center gap-1.5 rounded border border-red-500/40 bg-red-500/10 px-3 text-[12px] font-semibold text-red-300 transition hover:bg-red-500/20 active:translate-y-px disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-900 disabled:text-slate-600 whitespace-nowrap shrink-0"
             >
               <Square className="h-3.5 w-3.5 fill-current" />

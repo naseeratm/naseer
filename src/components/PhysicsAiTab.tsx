@@ -117,6 +117,7 @@ export const PhysicsAiTab: React.FC<PhysicsAiTabProps> = ({
   const [maxSkewnessLimit, setMaxSkewnessLimit] = useState<string>('0.85');
   const [minOrthoQualityLimit, setMinOrthoQualityLimit] = useState<string>('0.20');
   const [trainingBusy, setTrainingBusy] = useState<boolean>(false);
+  const [confirmDeleteModelId, setConfirmDeleteModelId] = useState<string | null>(null);
 
   // What-If Explorer state
   const [sliderValues, setSliderValues] = useState<Record<string, number>>({});
@@ -876,19 +877,14 @@ export const PhysicsAiTab: React.FC<PhysicsAiTabProps> = ({
                             </div>
                           </div>
                         )}
-                        {!readOnly && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleDeleteModel(m.id);
-                            }}
-                            title="Delete surrogate model"
-                            className="rounded border border-slate-700 p-1.5 text-slate-400 hover:border-rose-500/50 hover:text-rose-300"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
+                        {!readOnly && (confirmDeleteModelId === m.id ? (
+                          <div className="inline-flex items-center gap-1 rounded border border-rose-500/60 bg-rose-950/80 px-1.5 py-0.5" onClick={(e) => e.stopPropagation()}>
+                            <button type="button" onClick={() => { setConfirmDeleteModelId(null); void handleDeleteModel(m.id); }} className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-500">Confirm</button>
+                            <button type="button" onClick={() => setConfirmDeleteModelId(null)} className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700">Cancel</button>
+                          </div>
+                        ) : (
+                          <button type="button" onClick={(e) => { e.stopPropagation(); setConfirmDeleteModelId(m.id); }} title="Delete surrogate model" className="rounded border border-slate-700 p-1.5 text-slate-400 hover:border-rose-500/50 hover:text-rose-300"><Trash2 className="h-3.5 w-3.5" /></button>
+                        ))}
                       </div>
                     </div>
                   </div>

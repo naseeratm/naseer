@@ -87,7 +87,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
                     className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-200 transition hover:bg-sky-500/25 hover:text-white"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
-                    Reset Panel
+                    Reset Panel / إعادة تعيين اللوحة
                   </button>
                 </div>
               </div>

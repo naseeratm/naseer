@@ -283,11 +283,7 @@ export const ValidationTab: React.FC<ValidationTabProps> = ({
               event.target.value = '';
             }}
           />
-          <button
-            type="button"
-            onClick={() => fileRef.current?.click()}
-            className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-sky-500"
-          >
+          <button type="button" disabled={readOnly} title={readOnly ? 'Viewer role is read-only' : undefined} onClick={() => !readOnly && fileRef.current?.click()} className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40">
             <Upload className="h-3.5 w-3.5" /> Upload CSV
           </button>
           <label className="text-[10.5px] uppercase tracking-wide text-slate-500">
@@ -321,14 +317,8 @@ export const ValidationTab: React.FC<ValidationTabProps> = ({
               className={`${inputClass} mt-1 w-24 border-slate-700 focus:border-sky-500`}
             />
           </label>
-          <button
-            type="button"
-            onClick={addManual}
-            className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[12px] text-slate-200 hover:bg-slate-700"
-          >
-            <Plus className="h-3.5 w-3.5" /> Add point
-          </button>
-          {reference && (
+          <button type="button" disabled={readOnly} onClick={() => !readOnly && addManual()} className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[12px] text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"><Plus className="h-3.5 w-3.5" /> Add point</button>
+          {reference && !readOnly && (
             <button
               type="button"
               onClick={() => {
@@ -410,12 +400,7 @@ export const ValidationTab: React.FC<ValidationTabProps> = ({
             </div>
             <div className="flex flex-wrap gap-1.5">
               {PRESETS.map((preset) => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() => updateSpec(preset.patch)}
-                  className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700"
-                >
+                <button key={preset.label} type="button" disabled={readOnly} onClick={() => !readOnly && updateSpec(preset.patch)} className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40">
                   {preset.label}
                 </button>
               ))}
@@ -595,12 +580,7 @@ export const ValidationTab: React.FC<ValidationTabProps> = ({
                       </>
                     )}
                     <td className="px-3 py-1.5 text-right">
-                      <button
-                        type="button"
-                        aria-label={`Remove point ${index + 1}`}
-                        onClick={() => removePoint(index)}
-                        className="text-slate-600 hover:text-red-400"
-                      >
+                      <button type="button" disabled={readOnly} aria-label={`Remove point ${index + 1}`} onClick={() => !readOnly && removePoint(index)} className="text-slate-600 hover:text-red-400 disabled:cursor-not-allowed disabled:opacity-30">
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </td>

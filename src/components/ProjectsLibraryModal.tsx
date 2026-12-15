@@ -144,6 +144,8 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
   const [isSubmittingCollab, setIsSubmittingCollab] = useState(false);
   const [removingCollabEmail, setRemovingCollabEmail] = useState<string | null>(null);
   const [collabFeedback, setCollabFeedback] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bundleInputRef = useRef<HTMLInputElement>(null);
 
@@ -520,7 +522,7 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
             </div>
           </div>
 
-          <button
+          <button type="button"
             onClick={onClose}
             className="w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors shrink-0"
             title={isAr ? 'إغلاق' : 'Close'}
@@ -1420,32 +1422,17 @@ export const ProjectsLibraryModal: React.FC<ProjectsLibraryModalProps> = ({
                           </button>
 
                           {!readOnly && onDeleteProject && isServerPersisted && accessRole === 'owner' && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                setActionError(null);
-                                try {
-                                  await onDeleteProject(proj.id);
-                                } catch (err) {
-                                  setActionError(
-                                    err instanceof Error
-                                      ? err.message
-                                      : isAr
-                                        ? 'فشل حذف المشروع.'
-                                        : 'Failed to delete project.',
-                                  );
-                                }
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[11px] flex items-center gap-1 transition-colors"
-                              title={
-                                isAr
-                                  ? 'حذف هذا المشروع ومراجعاته نهائياً واسترداد حصة التخزين'
-                                  : 'Permanently delete this project and reclaim storage quota'
-                              }
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>{isAr ? 'حذف' : 'Delete'}</span>
-                            </button>
+                            confirmDeleteId === proj.id ? (
+                              <div className="inline-flex items-center gap-1 rounded-lg border border-rose-500/60 bg-rose-950/80 px-2 py-1">
+                                <span className="text-[10.5px] font-bold text-rose-200">{isAr ? 'حذف نهائي؟' : 'Delete?'}</span>
+                                <button type="button" disabled={deletingProjectId === proj.id} onClick={async () => { setActionError(null); setDeletingProjectId(proj.id); try { await onDeleteProject(proj.id); setConfirmDeleteId(null); } catch (err) { setActionError(err instanceof Error ? err.message : isAr ? 'فشل حذف المشروع.' : 'Failed to delete project.'); } finally { setDeletingProjectId(null); } }} className="rounded bg-rose-600 px-2 py-0.5 text-[10.5px] font-bold text-white hover:bg-rose-500 disabled:opacity-50">{deletingProjectId === proj.id ? '...' : isAr ? 'تأكيد' : 'Confirm'}</button>
+                                <button type="button" disabled={deletingProjectId === proj.id} onClick={() => setConfirmDeleteId(null)} className="rounded bg-slate-800 px-1.5 py-0.5 text-[10.5px] text-slate-300 hover:bg-slate-700">{isAr ? 'إلغاء' : 'Cancel'}</button>
+                              </div>
+                            ) : (
+                              <button type="button" onClick={() => setConfirmDeleteId(proj.id)} className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[11px] flex items-center gap-1 transition-colors" title={isAr ? 'حذف هذا المشروع ومراجعاته نهائياً واسترداد حصة التخزين' : 'Permanently delete this project and reclaim storage quota'}>
+                                <Trash2 className="w-3 h-3" /><span>{isAr ? 'حذف' : 'Delete'}</span>
+                              </button>
+                            )
                           )}
                         </div>
 

@@ -7,6 +7,7 @@ interface NewProjectModalProps {
   onClose: () => void;
   onCreateProject: (project: ThesisProject) => void;
   onOpenMeshGenerator?: () => void;
+  locale?: 'en' | 'ar';
 }
 
 type DomainType = 'CFD' | 'FEA' | 'Thermal' | 'Multiphysics';
@@ -56,7 +57,9 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   isOpen,
   onClose,
   onCreateProject,
+  locale = 'en',
 }) => {
+  const isAr = locale === 'ar';
   const [title, setTitle] = useState('');
   const [field, setField] = useState<DomainType>('CFD');
   const [description, setDescription] = useState('');
@@ -194,20 +197,21 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       <form
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleCreate}
+        dir={isAr ? 'rtl' : 'ltr'}
         className="bg-slate-900 border border-slate-800 rounded-2xl max-w-xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden"
       >
         {/* Pinned Header */}
         <div className="shrink-0 px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-900">
           <div>
-            <h2 className="text-sm font-bold text-white">Create New Simulation Project</h2>
+            <h2 className="text-sm font-bold text-white">{isAr ? 'إنشاء مشروع محاكاة جديد' : 'Create New Simulation Project'}</h2>
             <p className="text-[11px] text-slate-400">
-              Select an active solver domain and initialize a clean workspace
+              {isAr ? 'اختر المجال الفيزيائي وهيّئ مساحة عمل هندسية نظيفة' : 'Select an active solver domain and initialize a clean workspace'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            title="Close (Esc)"
+            title={isAr ? 'إغلاق (Esc)' : 'Close (Esc)'}
             className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-rose-600/80 text-slate-300 hover:text-white flex items-center justify-center transition-colors"
           >
             <X className="w-4 h-4" />
@@ -218,7 +222,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
         <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
           {/* Project Name */}
           <div className="space-y-1">
-            <label className="font-semibold text-slate-300 block">Project Name</label>
+            <label className="font-semibold text-slate-300 block">{isAr ? 'اسم المشروع' : 'Project Name'}</label>
             <input
               type="text"
               required
@@ -232,30 +236,30 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
 
           {/* Active Solver Domains */}
           <div className="space-y-1.5">
-            <label className="font-semibold text-slate-300 block">Analysis Type (Active Docker Solvers)</label>
+            <label className="font-semibold text-slate-300 block">{isAr ? 'نوع التحليل (محركات Docker النشطة)' : 'Analysis Type (Active Docker Solvers)'}</label>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {[
                 {
                   id: 'CFD' as DomainType,
-                  title: 'Fluid Flow (CFD / VOF)',
+                  title: isAr ? 'ديناميكا الموائع (CFD / VOF)' : 'Fluid Flow (CFD / VOF)',
                   engine: 'OpenFOAM v2406',
                   icon: <Wind className="w-4 h-4 text-sky-400" />,
                 },
                 {
                   id: 'FEA' as DomainType,
-                  title: 'Structural & Buckling (FEA)',
+                  title: isAr ? 'التحليل الإنشائي والانبعاج (FEA)' : 'Structural & Buckling (FEA)',
                   engine: 'CalculiX v2.21',
                   icon: <Cpu className="w-4 h-4 text-emerald-400" />,
                 },
                 {
                   id: 'Thermal' as DomainType,
-                  title: 'Heat Transfer & Radiation',
+                  title: isAr ? 'انتقال الحرارة والإشعاع' : 'Heat Transfer & Radiation',
                   engine: 'CalculiX / OpenFOAM',
                   icon: <Flame className="w-4 h-4 text-amber-400" />,
                 },
                 {
                   id: 'Multiphysics' as DomainType,
-                  title: 'Coupled Multiphysics / EM',
+                  title: isAr ? 'الفيزياء المتعددة المقترنة / EM' : 'Coupled Multiphysics / EM',
                   engine: 'CHT · C3D8T · ElmerFEM',
                   icon: <Cpu className="w-4 h-4 text-purple-400" />,
                 },
@@ -286,11 +290,11 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
           {/* Solver & Base Material Readout */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800/80 font-mono text-[11px]">
             <div>
-              <span className="text-slate-500 block">Assigned Solver:</span>
+              <span className="text-slate-500 block">{isAr ? 'المحلل المعتمد:' : 'Assigned Solver:'}</span>
               <span className="text-sky-400 font-semibold">{solverName}</span>
             </div>
             <div>
-              <span className="text-slate-500 block">Default Material:</span>
+              <span className="text-slate-500 block">{isAr ? 'المادة الافتراضية:' : 'Default Material:'}</span>
               <span className="text-slate-200">{MATERIAL_PRESETS[field].name}</span>
             </div>
           </div>
@@ -298,7 +302,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
           {/* Optional Notes / Engineer */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div className="space-y-1">
-              <label className="font-semibold text-slate-300 block">Engineer / Lead (Optional)</label>
+              <label className="font-semibold text-slate-300 block">{isAr ? 'اسم المهندس / الباحث (اختياري)' : 'Engineer / Lead (Optional)'}</label>
               <input
                 type="text"
                 value={author}
@@ -308,7 +312,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
               />
             </div>
             <div className="space-y-1">
-              <label className="font-semibold text-slate-300 block">Unit System</label>
+              <label className="font-semibold text-slate-300 block">{isAr ? 'نظام الوحدات' : 'Unit System'}</label>
               <input
                 type="text"
                 disabled
@@ -319,7 +323,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
           </div>
 
           <div className="space-y-1">
-            <label className="font-semibold text-slate-300 block">Case Description (Optional)</label>
+            <label className="font-semibold text-slate-300 block">{isAr ? 'وصف الحالة الهندسية (اختياري)' : 'Case Description (Optional)'}</label>
             <textarea
               rows={2}
               value={description}
@@ -337,14 +341,15 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
             onClick={onClose}
             className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold transition-colors"
           >
-            Cancel
+            {isAr ? 'إلغاء' : 'Cancel'}
           </button>
           <button
             type="submit"
-            className="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg shadow-sky-950/50 transition-colors"
+            disabled={!title.trim()}
+            className="disabled:opacity-40 disabled:cursor-not-allowed px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg shadow-sky-950/50 transition-colors"
           >
             <Plus className="w-4 h-4" />
-            <span>Create Project</span>
+            <span>{isAr ? 'إنشاء المشروع' : 'Create Project'}</span>
           </button>
         </div>
       </form>

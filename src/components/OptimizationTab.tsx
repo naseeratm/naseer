@@ -101,6 +101,7 @@ export const OptimizationTab: React.FC<OptimizationTabProps> = ({
   const [hoveredTrialId, setHoveredTrialId] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<'trial' | 'objective' | 'feasible'>('trial');
   const [sortAsc, setSortAsc] = useState<boolean>(true);
+  const [confirmDeleteStudyId, setConfirmDeleteStudyId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -980,19 +981,14 @@ export const OptimizationTab: React.FC<OptimizationTabProps> = ({
                           {s.pareto_trial_ids.length}
                         </div>
                       </div>
-                      {!readOnly && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleDeleteStudy(s.id);
-                          }}
-                          className="rounded border border-slate-700 p-1.5 text-slate-400 hover:border-rose-500/50 hover:text-rose-300"
-                          title="Delete study"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
+                      {!readOnly && (confirmDeleteStudyId === s.id ? (
+                        <div className="inline-flex items-center gap-1 rounded border border-rose-500/60 bg-rose-950/80 px-1.5 py-0.5" onClick={(e) => e.stopPropagation()}>
+                          <button type="button" onClick={() => { setConfirmDeleteStudyId(null); void handleDeleteStudy(s.id); }} className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-500">Confirm</button>
+                          <button type="button" onClick={() => setConfirmDeleteStudyId(null)} className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700">Cancel</button>
+                        </div>
+                      ) : (
+                        <button type="button" onClick={(e) => { e.stopPropagation(); setConfirmDeleteStudyId(s.id); }} className="rounded border border-slate-700 p-1.5 text-slate-400 hover:border-rose-500/50 hover:text-rose-300" title="Delete study"><Trash2 className="h-3.5 w-3.5" /></button>
+                      ))}
                     </div>
                   </div>
                 );

@@ -246,7 +246,7 @@ export const SolverConsole: React.FC<SolverConsoleProps> = ({
           <button
             type="button"
             onClick={() => setDiagnosticsOpen(true)}
-            title="Inspect real solver logs & auto-remediation patch"
+            title={locale === 'ar' ? 'فحص سجلات الحلّال واقتراح إصلاح تلقائي' : 'Inspect real solver logs & auto-remediation patch'}
             className={`mr-1.5 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
               status === 'failed'
                 ? 'border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
@@ -261,7 +261,7 @@ export const SolverConsole: React.FC<SolverConsoleProps> = ({
           <button
             type="button"
             onClick={onResumeCheckpoint}
-            title="Continue OpenFOAM run from latestTime checkpoint"
+            title={locale === 'ar' ? 'استئناف تشغيل OpenFOAM من آخر نقطة حفظ' : 'Continue OpenFOAM run from latestTime checkpoint'}
             className="mr-1.5 inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-200 hover:bg-sky-500/20"
           >
             <RotateCcw className="h-3 w-3" />
@@ -269,13 +269,14 @@ export const SolverConsole: React.FC<SolverConsoleProps> = ({
           </button>
         )}
         {tab === 'errors' && combinedIssues.length > 0 && (
-          <button onClick={onClearIssues} title="Clear errors" className="mr-1 rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-200">
+          <button type="button" onClick={onClearIssues} title={locale === 'ar' ? 'مسح الأخطاء' : 'Clear errors'} className="mr-1 rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-200">
             <Trash2 className="h-3.5 w-3.5" />
           </button>
         )}
         <button
           onClick={() => setCollapsed((value) => !value)}
-          title={collapsed ? 'Expand console' : 'Collapse console'}
+          type="button"
+          title={collapsed ? (locale === 'ar' ? 'توسيع وحدة التحكم' : 'Expand console') : (locale === 'ar' ? 'طي وحدة التحكم' : 'Collapse console')}
           className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-200"
         >
           {collapsed ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
@@ -369,6 +370,7 @@ export const SolverConsole: React.FC<SolverConsoleProps> = ({
         >
           <Suspense fallback={<PanelLoadingFallback label="Loading Solver Diagnostics…" compact />}>
             <DiagnosticsModal
+          locale={locale}
               isOpen={diagnosticsOpen}
               taskId={taskId}
               readOnly={readOnly}

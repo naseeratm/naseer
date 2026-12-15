@@ -117,6 +117,8 @@ export interface Interactive3DViewportProps {
   onCadFileUploaded?: (file: { name: string; base64: string; ext: string; stats?: CadModelStats }) => void;
   onBoundaryAdded?: (marker: BoundaryMarker) => void;
   onBoundaryMarkersChange?: (markers: BoundaryMarker[]) => void;
+  readOnly?: boolean;
+  locale?: 'en' | 'ar';
   onRegionChange?: (bounds: { min: [number, number, number]; max: [number, number, number] } | null) => void;
 }
 
@@ -182,6 +184,8 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
   onCadFileUploaded,
   onBoundaryAdded,
   onBoundaryMarkersChange,
+  readOnly = false,
+  locale = 'en',
   onRegionChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -2615,10 +2619,10 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
 
       {/* Top Engineering CAD & Boundary Toolbar */}
       <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-slate-700/90 bg-slate-900/95 p-1 shadow-2xl max-w-[96%] overflow-x-auto">
-        <button
-          title="Import CAD or Mesh (.stl, .step, .iges, .inp, .msh)"
-          disabled={cadLoading}
-          onClick={() => fileInputRef.current?.click()}
+        <button type="button"
+          title={readOnly ? (locale === 'ar' ? 'للقراءة فقط' : 'Locked (Read-Only)') : 'Import CAD or Mesh (.stl, .step, .iges, .inp, .msh)'}
+          disabled={cadLoading || readOnly}
+          onClick={() => !readOnly && fileInputRef.current?.click()}
           className="flex h-7 shrink-0 items-center gap-1.5 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-medium text-xs transition-colors shadow-sm disabled:opacity-60"
         >
           {cadLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
@@ -2627,7 +2631,7 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
 
         <span className="mx-1 h-4 w-px shrink-0 bg-slate-700/80" />
 
-        <button
+        <button type="button"
           title="Orbit Camera"
           onClick={() => setActiveTool('orbit')}
           className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
@@ -2637,7 +2641,7 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
           <Rotate3d className="h-3.5 w-3.5" />
         </button>
 
-        <button
+        <button type="button"
           title="Point Probe (Read exact coordinate & field scalar on 3D mesh)"
           onClick={() => setActiveTool(activeTool === 'probe' ? 'orbit' : 'probe')}
           className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
@@ -2659,7 +2663,7 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
               setProbeData(null);
             }
           }}
-          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors ${
+          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
             activeTool === 'measure' || measureP1 !== null
               ? 'bg-emerald-500/25 text-emerald-300 ring-1 ring-emerald-500/60'
               : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -2671,10 +2675,11 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
 
         <span className="mx-1 h-4 w-px shrink-0 bg-slate-700/80" />
 
-        <button
+        <button type="button"
           title="Assign Inlet Boundary (Click on Surface)"
-          onClick={() => setActiveTool(activeTool === 'tag_inlet' ? 'orbit' : 'tag_inlet')}
-          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors ${
+          disabled={readOnly}
+          onClick={() => !readOnly && setActiveTool(activeTool === 'tag_inlet' ? 'orbit' : 'tag_inlet')}
+          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
             activeTool === 'tag_inlet' ? 'bg-sky-500 text-white shadow-sm' : 'text-sky-400 hover:bg-sky-500/20'
           }`}
         >
@@ -2682,10 +2687,11 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
           <span>+ Inlet</span>
         </button>
 
-        <button
+        <button type="button"
           title="Assign Outlet Boundary (Click on Surface)"
-          onClick={() => setActiveTool(activeTool === 'tag_outlet' ? 'orbit' : 'tag_outlet')}
-          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors ${
+          disabled={readOnly}
+          onClick={() => !readOnly && setActiveTool(activeTool === 'tag_outlet' ? 'orbit' : 'tag_outlet')}
+          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
             activeTool === 'tag_outlet' ? 'bg-rose-500 text-white shadow-sm' : 'text-rose-400 hover:bg-rose-500/20'
           }`}
         >
@@ -2693,10 +2699,11 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
           <span>+ Outlet</span>
         </button>
 
-        <button
+        <button type="button"
           title={isFEA ? 'Assign Structural Force Load (Click on Surface)' : 'Assign Heated Wall / Thermal Load'}
-          onClick={() => setActiveTool(activeTool === 'tag_heat' ? 'orbit' : 'tag_heat')}
-          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors ${
+          disabled={readOnly}
+          onClick={() => !readOnly && setActiveTool(activeTool === 'tag_heat' ? 'orbit' : 'tag_heat')}
+          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
             activeTool === 'tag_heat' ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-amber-400 hover:bg-amber-500/20'
           }`}
         >
@@ -2704,10 +2711,11 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
           <span>{isFEA ? '+ Load' : '+ Heat'}</span>
         </button>
 
-        <button
+        <button type="button"
           title={isFEA ? 'Assign Fixed Support' : 'Assign Adiabatic / Insulated Wall'}
-          onClick={() => setActiveTool(activeTool === 'tag_wall' ? 'orbit' : 'tag_wall')}
-          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors ${
+          disabled={readOnly}
+          onClick={() => !readOnly && setActiveTool(activeTool === 'tag_wall' ? 'orbit' : 'tag_wall')}
+          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
             activeTool === 'tag_wall' ? 'bg-purple-500 text-white shadow-sm' : 'text-purple-400 hover:bg-purple-500/20'
           }`}
         >
@@ -2717,10 +2725,10 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
 
         <span className="mx-1 h-4 w-px shrink-0 bg-slate-700/80" />
 
-        <button
+        <button type="button"
           title="Isolate Sub-Domain / Critical Region"
           onClick={() => setRegionBox((prev) => ({ ...prev, enabled: !prev.enabled }))}
-          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors ${
+          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
             regionBox.enabled ? 'bg-cyan-500/25 text-cyan-300 ring-1 ring-cyan-500/60' : 'text-slate-300 hover:bg-slate-800'
           }`}
         >
@@ -2728,10 +2736,10 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
           <span>Region Box</span>
         </button>
 
-        <button
+        <button type="button"
           title="Section Slice Plane (X / Y / Z)"
           onClick={() => setShowPostControls((v) => !v)}
-          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors ${
+          className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
             showPostControls || sliceAxis !== 'off' ? 'bg-indigo-500/25 text-indigo-300 ring-1 ring-indigo-500/60' : 'text-slate-300 hover:bg-slate-800'
           }`}
         >
@@ -2744,7 +2752,7 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
             type="button"
             title="Multi-Body Visibility Hide/Show & Exploded Assembly Slider"
             onClick={() => setShowAssemblyHud((v) => !v)}
-            className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors ${
+            className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
               showAssemblyHud || explodePct > 0 || hiddenBodyIds.length > 0
                 ? 'bg-amber-500/25 text-amber-300 ring-1 ring-amber-500/60'
                 : 'text-slate-300 hover:bg-slate-800'
@@ -2756,10 +2764,10 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
         )}
 
         {integralEntries.length > 0 && (
-          <button
+          <button type="button"
             title="Toggle Surface & Field Integrals HUD"
             onClick={() => setShowIntegralsHud((v) => !v)}
-            className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors ${
+            className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
               showIntegralsHud ? 'bg-emerald-500/25 text-emerald-300 ring-1 ring-emerald-500/60' : 'text-slate-300 hover:bg-slate-800'
             }`}
           >
@@ -2769,10 +2777,10 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
         )}
 
         {availableScalars.length > 0 && (
-          <button
+          <button type="button"
             title="Plot Over Line (Sample real solved VTK nodal profile along X / Y / Z)"
             onClick={() => setShowLinePlot((v) => !v)}
-            className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors ${
+            className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
               showLinePlot ? 'bg-sky-500/25 text-sky-300 ring-1 ring-sky-500/60' : 'text-slate-300 hover:bg-slate-800'
             }`}
           >
@@ -2781,7 +2789,7 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
           </button>
         )}
 
-        <button
+        <button type="button"
           title="Toggle Mesh Wireframe"
           onClick={() => setShowWireframe(!showWireframe)}
           className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
@@ -2792,14 +2800,14 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
         </button>
 
         {(isCFD || hasVectors || hasVolumetricVectors) && (
-          <button
+          <button type="button"
             title={
               hasVolumetricVectors
                 ? 'Toggle 3D Volumetric RK4 Streamlines (Real PyVista/VTK integration)'
                 : 'Toggle 3D Velocity Vector Arrows'
             }
             onClick={() => setShowStreamlines(!showStreamlines)}
-            className={`flex h-7 shrink-0 items-center justify-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors ${
+            className={`flex h-7 shrink-0 items-center justify-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
               showStreamlines ? 'bg-emerald-500/25 text-emerald-300 ring-1 ring-emerald-500/50' : 'text-slate-400 hover:bg-slate-800 hover:text-white'
             }`}
           >
@@ -2813,7 +2821,7 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
             type="button"
             title="Highlight Real OpenFOAM checkMesh Non-Orthogonal / Skewed Bad Cells in 3D"
             onClick={() => setShowBadCells((v) => !v)}
-            className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors ${
+            className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
               showBadCells
                 ? 'bg-rose-600 text-white ring-1 ring-rose-400 shadow-sm'
                 : 'bg-rose-950/70 border border-rose-500/50 text-rose-300 hover:bg-rose-900/70'
@@ -2865,7 +2873,7 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
           <span>PNG</span>
         </button>
 
-        <button
+        <button type="button"
           title="Reset Camera (Fit to Screen)"
           onClick={() => applyPreset('iso')}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
@@ -2932,7 +2940,7 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
               <SlidersHorizontal className="h-3.5 w-3.5" />
               3D Post-Processing Tools
             </span>
-            <button
+            <button type="button"
               onClick={() => {
                 setSliceAxis('off');
                 setSliceOffset(0);
@@ -2977,7 +2985,7 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
             </div>
             <div className="grid grid-cols-4 gap-1">
               {(['off', 'x', 'y', 'z'] as const).map((ax) => (
-                <button
+                <button type="button"
                   key={ax}
                   onClick={() => setSliceAxis(ax)}
                   className={`rounded py-1 font-mono text-[10px] font-semibold uppercase border transition-colors ${
@@ -3214,7 +3222,7 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
               <BoxSelect className="h-3.5 w-3.5" />
               Sub-Domain Region Box
             </span>
-            <button
+            <button type="button"
               onClick={copyTopoSetSnippet}
               title="Copy OpenFOAM boxToCell coordinates"
               className="flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-950 hover:bg-cyan-900 text-cyan-300 border border-cyan-700/60 text-[10px] font-mono"
@@ -3302,7 +3310,7 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
               {boundaryMarkers.map((m) => (
                 <div
                   key={m.id}
-                  onClick={() => setEditingMarkerId(m.id)}
+                  onClick={() => !readOnly && setEditingMarkerId(m.id)}
                   className={`p-1.5 rounded-lg border text-[10px] font-mono cursor-pointer transition-colors ${
                     editingMarkerId === m.id
                       ? 'bg-slate-900 border-sky-500/70'
@@ -3317,15 +3325,16 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        removeBoundaryMarker(m.id);
+                        if (!readOnly) removeBoundaryMarker(m.id);
                       }}
-                      className="text-slate-500 hover:text-rose-400"
+                      disabled={readOnly}
+                      className="text-slate-500 hover:text-rose-400 disabled:opacity-30 disabled:cursor-not-allowed"
                       title="Remove Boundary"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
                   </div>
-                  {editingMarkerId === m.id ? (
+                  {!readOnly && editingMarkerId === m.id ? (
                     <div className="mt-1.5 flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
                       <input
                         type="number"

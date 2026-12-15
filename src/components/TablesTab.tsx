@@ -30,6 +30,7 @@ import { StudioLocale } from '../utils/i18n';
 
 interface TablesTabProps {
   project: ThesisProject;
+  readOnly?: boolean;
   locale?: StudioLocale;
 }
 
@@ -71,7 +72,7 @@ const StatusIcon: React.FC<{ status: string }> = ({ status }) => {
 };
 
 // Every table is built strictly from real stored backend jobs & runs (Zero-Mock).
-export const TablesTab: React.FC<TablesTabProps> = ({ project, locale = 'en' }) => {
+export const TablesTab: React.FC<TablesTabProps> = ({ project, readOnly = false, locale = 'en' }) => {
   const isAr = locale === 'ar';
   const report = useMemo(() => (hasRealSimulationRun(project) ? buildRealReport(project) : null), [project]);
   const sessionJobs = useMemo(() => buildSessionFallbackJobs(project), [project]);
@@ -379,15 +380,7 @@ export const TablesTab: React.FC<TablesTabProps> = ({ project, locale = 'en' }) 
 
                       <td className="px-3 py-2 align-middle text-right whitespace-nowrap">
                         {isActive && job.source === 'backend' ? (
-                          <button
-                            type="button"
-                            onClick={() => handleCancelJob(job.task_id)}
-                            disabled={cancellingId === job.task_id}
-                            className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10.5px] font-medium text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
-                          >
-                            <Square className="h-2.5 w-2.5 fill-current" />
-                            <span>{cancellingId === job.task_id ? '...' : 'Cancel'}</span>
-                          </button>
+                          <button type="button" onClick={() => !readOnly && handleCancelJob(job.task_id)} disabled={readOnly || cancellingId === job.task_id} title={readOnly ? (locale === 'ar' ? 'دور المشاهد لا يسمح بإلغاء المهام' : 'Viewer role cannot cancel running jobs') : (locale === 'ar' ? 'إلغاء المهمة الجارية' : 'Cancel running job')} className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10.5px] font-medium text-rose-200 hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-40"><Square className="h-2.5 w-2.5 fill-current" /><span>{cancellingId === job.task_id ? '...' : locale === 'ar' ? 'إلغاء' : 'Cancel'}</span></button>
                         ) : job.has_case_archive && st === 'COMPLETED' ? (
                           <button
                             type="button"

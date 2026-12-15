@@ -1176,7 +1176,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 <button
                   type="button"
                   disabled={!canExportOpenFoam}
-                  title={canExportOpenFoam ? undefined : 'Requires a completed CFD run'}
+                  title={canExportOpenFoam ? undefined : (isAr ? 'يتطلب محاكاة CFD مكتملة' : 'Requires a completed CFD run')}
                   onClick={() => {
                     try {
                       exportToOpenFoamScripts(project);

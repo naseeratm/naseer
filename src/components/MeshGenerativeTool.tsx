@@ -659,7 +659,7 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                       : 'bg-slate-950 border-slate-800 text-slate-400'
                   }`}
                 >
-                  1st Order (Linear)
+                  {isAr ? 'الرتبة 1 (خطي)' : '1st Order (Linear)'}
                 </button>
                 <button
                   type="button"
@@ -671,7 +671,7 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                       : 'bg-slate-950 border-slate-800 text-slate-400'
                   }`}
                 >
-                  2nd Order (Quad)
+                  {isAr ? 'الرتبة 2 (تربيعي)' : '2nd Order (Quad)'}
                 </button>
               </div>
             </div>
@@ -778,7 +778,7 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                 type="button"
                 onClick={() => setZoomLevel((z) => Math.min(z * 1.25, 6))}
                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
-                title="Zoom In"
+                title={isAr ? 'تكبير' : 'Zoom In'}
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
@@ -786,7 +786,7 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                 type="button"
                 onClick={() => setZoomLevel((z) => Math.max(z * 0.8, 0.25))}
                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
-                title="Zoom Out"
+                title={isAr ? 'تصغير' : 'Zoom Out'}
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
@@ -801,7 +801,7 @@ export const MeshGenerativeTool: React.FC<MeshGenerativeToolProps> = ({
                 className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] flex items-center gap-1"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>Reset View</span>
+                <span>{isAr ? 'إعادة الضبط' : 'Reset View'}</span>
               </button>
             </div>
           </div>

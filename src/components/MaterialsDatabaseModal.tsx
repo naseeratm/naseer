@@ -475,7 +475,7 @@ export const MaterialsDatabaseModal: React.FC<MaterialsDatabaseModalProps> = ({
                 </span>
               </button>
             )}
-            <button
+            <button type="button"
               onClick={onClose}
               className="w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors shrink-0"
               title={isAr ? 'إغلاق' : 'Close'}
@@ -504,7 +504,7 @@ export const MaterialsDatabaseModal: React.FC<MaterialsDatabaseModalProps> = ({
 
           <div className="flex items-center gap-1.5 flex-wrap">
             {categories.map((cat) => (
-              <button
+              <button type="button"
                 key={cat.id}
                 onClick={() => setActiveCategory(cat.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${

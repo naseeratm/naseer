@@ -182,7 +182,7 @@ const Section: React.FC<{ title: string; defaultOpen?: boolean; children: React.
   const [open, setOpen] = useState(defaultOpen);
   return (
     <section className="border-b border-slate-800">
-      <button
+      <button type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
         className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 hover:text-slate-200"
@@ -258,7 +258,7 @@ const ActionButton: React.FC<{
   accent?: boolean;
   disabled?: boolean;
 }> = ({ icon, label, onClick, accent, disabled }) => (
-  <button
+  <button type="button"
     disabled={disabled}
     onClick={onClick}
     className={`flex h-7 w-full items-center gap-2 rounded border px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -1055,7 +1055,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       className="flex items-center justify-center gap-1.5 rounded border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
                     >
                       <Layers className="h-3.5 w-3.5" />
-                      <span>Extract External Wind Tunnel</span>
+                      <span>{locale === 'ar' ? 'استخلاص نفق هواء خارجي' : 'Extract External Wind Tunnel'}</span>
                     </button>
                     <button
                       type="button"
@@ -1064,7 +1064,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       className="flex items-center justify-center gap-1.5 rounded border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50"
                     >
                       <Layers className="h-3.5 w-3.5" />
-                      <span>Extract Internal Fluid Cavity</span>
+                      <span>{locale === 'ar' ? 'استخلاص تجويف مائع داخلي' : 'Extract Internal Fluid Cavity'}</span>
                     </button>
                   </div>
                 </div>
@@ -1108,7 +1108,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       className="flex w-full items-center justify-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
                     >
                       <ShieldCheck className="h-3.5 w-3.5" />
-                      <span>Prepare Multi-Body Assembly</span>
+                      <span>{locale === 'ar' ? 'تهيئة تجميع متعدد الأجسام' : 'Prepare Multi-Body Assembly'}</span>
                     </button>
                   </div>
                 )}
@@ -1795,8 +1795,8 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         <button
           type="button"
           onClick={() => setCollapsed(false)}
-          title={`Expand ${t.propertiesHeader}`}
-          aria-label={`Expand ${t.propertiesHeader}`}
+          title={locale === 'ar' ? `توسيع ${t.propertiesHeader}` : `Expand ${t.propertiesHeader}`}
+          aria-label={locale === 'ar' ? `توسيع ${t.propertiesHeader}` : `Expand ${t.propertiesHeader}`}
           className="flex h-7 w-7 items-center justify-center rounded text-slate-400 transition-colors hover:bg-slate-800 hover:text-sky-300"
         >
           <PanelRightOpen className="h-4 w-4" />
@@ -1828,8 +1828,8 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         <button
           type="button"
           onClick={() => setCollapsed(true)}
-          title={`Collapse ${t.propertiesHeader}`}
-          aria-label={`Collapse ${t.propertiesHeader}`}
+          title={locale === 'ar' ? `طي ${t.propertiesHeader}` : `Collapse ${t.propertiesHeader}`}
+          aria-label={locale === 'ar' ? `طي ${t.propertiesHeader}` : `Collapse ${t.propertiesHeader}`}
           className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-500 transition-colors hover:bg-slate-800 hover:text-slate-200"
         >
           <PanelRightClose className="h-3.5 w-3.5" />

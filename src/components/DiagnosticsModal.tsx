@@ -47,6 +47,7 @@ interface DiagnosticsModalProps {
   taskId: string;
   readOnly?: boolean;
   onClose: () => void;
+  locale?: 'en' | 'ar';
   onApplyFix: (taskId: string, customPatch?: Record<string, unknown>) => Promise<void>;
 }
 
@@ -68,7 +69,9 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
   readOnly = false,
   onClose,
   onApplyFix,
+  locale = 'en',
 }) => {
+  const isAr = locale === 'ar';
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -150,7 +153,7 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
               type="button"
               onClick={loadDiagnostics}
               disabled={loading}
-              title="Re-scan solver logs"
+              title={isAr ? 'إعادة فحص سجلات الحلّال' : 'Re-scan solver logs'}
               className="rounded-md border border-slate-700 bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -299,7 +302,7 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
         <div className="flex items-center justify-between border-t border-slate-800 bg-slate-950/60 px-5 py-3">
           <span className="text-[11px] text-slate-400">
             {readOnly
-              ? 'Viewer role: read-only diagnostics inspection.'
+              ? isAr ? 'دور المشاهد: فحص تشخيصي للقراءة فقط.' : 'Viewer role: read-only diagnostics inspection.'
               : 'Approving dispatches a new tracked Docker solver job linked to this parent run.'}
           </span>
           <div className="flex items-center gap-2">
@@ -308,7 +311,7 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
               onClick={onClose}
               className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
             >
-              Close
+              {isAr ? 'إغلاق' : 'Close'}
             </button>
             <button
               type="button"
@@ -317,7 +320,7 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
               className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {applying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              <span>Apply Fix & Re-Run</span>
+              <span>{isAr ? 'تطبيق الإصلاح وإعادة التشغيل' : 'Apply Fix & Re-Run'}</span>
             </button>
           </div>
         </div>

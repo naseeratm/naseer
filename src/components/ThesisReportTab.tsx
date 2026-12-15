@@ -30,6 +30,7 @@ const buttonBase =
 export const ThesisReportTab: React.FC<ThesisReportTabProps> = ({ project, onPrint, locale = 'en' }) => {
   const isAr = locale === 'ar';
   const [exportError, setExportError] = useState<string | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
   const [reportFormat, setReportFormat] = useState<'industrial' | 'academic'>('industrial');
   const hasRun = hasRealSimulationRun(project);
 
@@ -44,11 +45,14 @@ export const ThesisReportTab: React.FC<ThesisReportTabProps> = ({ project, onPri
   }, [project]);
 
   const runExport = async (action: () => void | Promise<void>) => {
-    setExportError(null);
+    if (isExporting) return;
+    setExportError(null); setIsExporting(true);
     try {
       await action();
     } catch (error) {
-      setExportError(error instanceof Error ? error.message : 'Export failed');
+      setExportError(error instanceof Error ? error.message : isAr ? 'فشل التصدير' : 'Export failed');
+    } finally {
+      setIsExporting(false);
     }
   };
 
@@ -109,19 +113,19 @@ export const ThesisReportTab: React.FC<ThesisReportTabProps> = ({ project, onPri
               Academic
             </button>
           </div>
-          <button onClick={onPrint} className={`${buttonBase} bg-amber-500 text-slate-950 hover:bg-amber-400`}>
-            <Printer className="h-3.5 w-3.5" /> Print / PDF
+          <button type="button" disabled={isExporting} onClick={onPrint} className={`${buttonBase} bg-amber-500 text-slate-950 hover:bg-amber-400`}>
+            <Printer className="h-3.5 w-3.5" /> {isAr ? 'طباعة / PDF' : 'Print / PDF'}
           </button>
-          <button onClick={() => runExport(() => exportToWordDocument(project))} className={`${buttonBase} bg-sky-600 text-white hover:bg-sky-500`}>
-            <FileText className="h-3.5 w-3.5" /> Word (.doc)
+          <button type="button" disabled={isExporting} onClick={() => runExport(() => exportToWordDocument(project))} className={`${buttonBase} bg-sky-600 text-white hover:bg-sky-500`}>
+            <FileText className="h-3.5 w-3.5" /> {isAr ? 'وورد (.doc)' : 'Word (.doc)'}
           </button>
-          <button onClick={() => runExport(() => exportToJournalHTML(project))} className={`${buttonBase} bg-indigo-600 text-white hover:bg-indigo-500`}>
+          <button type="button" disabled={isExporting} onClick={() => runExport(() => exportToJournalHTML(project))} className={`${buttonBase} bg-indigo-600 text-white hover:bg-indigo-500`}>
             <Globe className="h-3.5 w-3.5" /> HTML
           </button>
-          <button onClick={() => runExport(() => exportToLatex(project))} className={`${buttonBase} border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700`}>
+          <button type="button" disabled={isExporting} onClick={() => runExport(() => exportToLatex(project))} className={`${buttonBase} border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700`}>
             <FileCode className="h-3.5 w-3.5" /> LaTeX
           </button>
-          <button onClick={() => runExport(() => exportToCSV(project))} className={`${buttonBase} bg-emerald-700 text-white hover:bg-emerald-600`}>
+          <button type="button" disabled={isExporting} onClick={() => runExport(() => exportToCSV(project))} className={`${buttonBase} bg-emerald-700 text-white hover:bg-emerald-600`}>
             <FileSpreadsheet className="h-3.5 w-3.5" /> CSV
           </button>
         </div>

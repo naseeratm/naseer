@@ -523,14 +523,14 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
+            <button type="button"
               onClick={handleCopy}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-400" />}
               <span>{copied ? (isAr ? 'تم النسخ' : 'Copied') : isAr ? 'نسخ' : 'Copy'}</span>
             </button>
-            <button
+            <button type="button"
               onClick={handleDownloadMd}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white transition-colors shadow-sm"
             >
@@ -546,7 +546,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({
               </span>
             </button>
             {activeTab === 'vv' && vvLatestReport && (
-              <button
+              <button type="button"
                 onClick={handleDownloadJson}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-700 hover:bg-emerald-600 text-white transition-colors shadow-sm"
               >
@@ -554,7 +554,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({
                 <span>{isAr ? 'شهادة (.json)' : 'Certificate (.json)'}</span>
               </button>
             )}
-            <button
+            <button type="button"
               onClick={onClose}
               className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
               title={isAr ? 'إغلاق' : 'Close'}
@@ -566,7 +566,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({
 
         {/* Tab Selection */}
         <div className="flex items-center gap-2 px-6 py-2.5 bg-slate-950/60 border-b border-slate-800 text-xs flex-wrap">
-          <button
+          <button type="button"
             onClick={() => setActiveTab('vv')}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg font-bold transition-all ${
               activeTab === 'vv'
@@ -582,7 +582,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({
             </span>
           </button>
 
-          <button
+          <button type="button"
             onClick={() => setActiveTab('system')}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg font-bold transition-all ${
               activeTab === 'system'
@@ -663,7 +663,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <button
+                  <button type="button"
                     onClick={fetchLiveAuditData}
                     disabled={vvLoadingCatalog || vvRunningId !== null}
                     className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 border border-slate-700 transition-colors"
@@ -671,7 +671,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({
                     <RefreshCw className={`w-3.5 h-3.5 ${vvLoadingCatalog ? 'animate-spin' : ''}`} />
                     <span>{isAr ? 'تحديث الحالة' : 'Refresh Status'}</span>
                   </button>
-                  <button
+                  <button type="button"
                     onClick={() => handleRunVV('all')}
                     disabled={readOnly || vvRunningId !== null || vvBenchmarks.length === 0}
                     title={readOnly ? (isAr ? 'وضع المشاهد لا يسمح بتشغيل اختبارات V&V' : 'Viewer role cannot execute V&V benchmarks') : undefined}
@@ -692,8 +692,9 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({
                           : 'Run Full Suite & Issue Certificate'}
                     </span>
                   </button>
-                  {vvRunningId !== null && (
+                  {vvRunningId !== null && !readOnly && (
                     <button
+                      type="button"
                       onClick={handleCancelVV}
                       className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold bg-rose-600/90 hover:bg-rose-500 text-white transition-colors shadow-sm"
                     >
@@ -903,7 +904,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({
                             </td>
 
                             <td className="py-3 px-3 text-center whitespace-nowrap">
-                              <button
+                              <button type="button"
                                 onClick={() => handleRunVV(b.id)}
                                 disabled={readOnly || vvRunningId !== null}
                                 title={readOnly ? (isAr ? 'وضع المشاهد لا يسمح بتشغيل اختبارات V&V' : 'Viewer role cannot execute V&V benchmarks') : undefined}
@@ -947,14 +948,14 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({
             <code className="text-sky-400">{liveStatus?.pythonConnected ? 'Connected' : 'Standby'}</code>
           </span>
           <div className="flex items-center gap-2">
-            <button
+            <button type="button"
               onClick={handlePrint}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 transition-colors"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>{isAr ? 'طباعة الوثيقة' : 'Print'}</span>
             </button>
-            <button
+            <button type="button"
               onClick={onClose}
               className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white transition-colors"
             >

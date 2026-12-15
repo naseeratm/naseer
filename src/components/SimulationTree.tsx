@@ -151,8 +151,8 @@ export const SimulationTree: React.FC<SimulationTreeProps> = ({
         <button
           type="button"
           onClick={() => setCollapsed(false)}
-          title={`Expand ${tr.simulationTreeTitle}`}
-          aria-label={`Expand ${tr.simulationTreeTitle}`}
+          title={locale === 'ar' ? `توسيع ${tr.simulationTreeTitle}` : `Expand ${tr.simulationTreeTitle}`}
+          aria-label={locale === 'ar' ? `توسيع ${tr.simulationTreeTitle}` : `Expand ${tr.simulationTreeTitle}`}
           className="flex h-7 w-7 items-center justify-center rounded text-slate-400 transition-colors hover:bg-slate-800 hover:text-sky-300"
         >
           <PanelLeftOpen className="h-4 w-4" />
@@ -197,8 +197,8 @@ export const SimulationTree: React.FC<SimulationTreeProps> = ({
           <button
             type="button"
             onClick={() => setCollapsed(true)}
-            title={`Collapse ${tr.simulationTreeTitle}`}
-            aria-label={`Collapse ${tr.simulationTreeTitle}`}
+            title={locale === 'ar' ? `طي ${tr.simulationTreeTitle}` : `Collapse ${tr.simulationTreeTitle}`}
+            aria-label={locale === 'ar' ? `طي ${tr.simulationTreeTitle}` : `Collapse ${tr.simulationTreeTitle}`}
             className="flex h-6 w-6 items-center justify-center rounded text-slate-500 transition-colors hover:bg-slate-800 hover:text-slate-200"
           >
             <PanelLeftClose className="h-3.5 w-3.5" />

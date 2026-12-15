@@ -40,6 +40,7 @@ interface ViewportCanvasProps {
   jobWallClockSec?: number | null;
   lastCompletedDurationSec?: number | null;
   solverLabel?: string;
+  readOnly?: boolean;
   locale?: import('../utils/i18n').StudioLocale;
 }
 
@@ -74,6 +75,7 @@ export const ViewportCanvas: React.FC<ViewportCanvasProps> = ({
   jobWallClockSec = null,
   lastCompletedDurationSec = null,
   solverLabel,
+  readOnly = false,
   locale = 'en',
 }) => {
   const [preset, setPreset] = useState<ViewPreset>('iso');
@@ -108,6 +110,8 @@ export const ViewportCanvas: React.FC<ViewportCanvasProps> = ({
             hasSolvedResults={hasSolvedResults}
             solvedTaskId={solvedTaskId}
             meshQuality={meshQuality}
+            readOnly={readOnly}
+            locale={locale}
             onPresetChange={setPreset}
             onCadLoaded={onCadLoaded}
             onCadStlUploaded={onCadStlUploaded}
