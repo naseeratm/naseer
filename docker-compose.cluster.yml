@@ -29,6 +29,9 @@ services:
         condition: service_healthy
     ports:
       - "${NASEER_API_PORT:-8000}:8000"
+    mem_limit: ${NASEER_API_MEM_LIMIT:-2g}
+    cpus: ${NASEER_API_CPUS:-2.0}
+    pids_limit: 256
     volumes:
       - ${NASEER_SHARED_STORAGE:-./cae-workspace}:/app/jobs
     restart: unless-stopped
@@ -54,6 +57,7 @@ services:
       OPENFOAM_CASE_ROOT: /app/jobs
       NASEER_MPI_CORES_PER_WORKER: ${NASEER_MPI_CORES_PER_WORKER:-4}
       OMP_NUM_THREADS: ${NASEER_MPI_CORES_PER_WORKER:-4}
+      OPENBLAS_NUM_THREADS: "1"
       CCX_NPROC_STIFFNESS: ${NASEER_MPI_CORES_PER_WORKER:-4}
       OMPI_ALLOW_RUN_AS_ROOT: "1"
       OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: "1"
@@ -62,6 +66,10 @@ services:
         condition: service_healthy
     volumes:
       - ${NASEER_SHARED_STORAGE:-./cae-workspace}:/app/jobs
+    shm_size: ${NASEER_WORKER_SHM_SIZE:-1g}
+    mem_limit: ${NASEER_WORKER_MEM_LIMIT:-4g}
+    cpus: ${NASEER_MPI_CORES_PER_WORKER:-4}
+    pids_limit: 512
     deploy:
       replicas: ${NASEER_WORKER_REPLICAS:-2}
     restart: unless-stopped

@@ -103,6 +103,9 @@ services:
       - NASEER_S3_REGION=${NASEER_S3_REGION:-us-east-1}
       - NASEER_S3_ACCESS_KEY=${NASEER_S3_ACCESS_KEY}
       - NASEER_S3_SECRET_KEY=${NASEER_S3_SECRET_KEY}
+    mem_limit: ${NASEER_API_MEM_LIMIT:-2g}
+    cpus: ${NASEER_API_CPUS:-2.0}
+    pids_limit: 256
     volumes:
       - shared_jobs:/shared_jobs
     depends_on:
@@ -128,8 +131,13 @@ services:
       - OPENFOAM_CASE_ROOT=/shared_jobs
       - CAE_DATABASE_URL=postgresql+psycopg://${POSTGRES_USER:-naseer}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-naseer_cae}
       - OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
+      - OPENBLAS_NUM_THREADS=1
       - OMPI_ALLOW_RUN_AS_ROOT=1
       - OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
+    shm_size: ${NASEER_WORKER_SHM_SIZE:-1g}
+    mem_limit: ${NASEER_WORKER_MEM_LIMIT:-4g}
+    cpus: ${NASEER_WORKER_CPUS:-4.0}
+    pids_limit: 512
     volumes:
       - shared_jobs:/shared_jobs
     depends_on:

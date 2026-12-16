@@ -478,7 +478,7 @@ solvers
 }
 SIMPLE
 {
-    nNonOrthogonalCorrectors 0;
+    nNonOrthogonalCorrectors 1;
     consistent      yes;
     pRefCell        0;
     pRefValue       0;

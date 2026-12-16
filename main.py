@@ -974,11 +974,14 @@ def _collect_real_db_metrics() -> Dict[str, Any]:
                 for st_row in conn.execute(sa_text("SELECT status, COUNT(*) FROM cae_jobs GROUP BY status")).fetchall():
                     status_key = str(st_row[0] or "UNKNOWN").upper()
                     job_counts[status_key] = int(st_row[1] or 0)
+                _ALLOWED_COUNT_TABLES = frozenset({"cae_projects", "cae_surrogate_models", "cae_optimization_studies"})
                 for table_name, target in (
                     ("cae_projects", "projects"),
                     ("cae_surrogate_models", "surrogates"),
                     ("cae_optimization_studies", "opt_studies"),
                 ):
+                    if table_name not in _ALLOWED_COUNT_TABLES:
+                        continue
                     try:
                         cnt = int(conn.execute(sa_text(f"SELECT COUNT(*) FROM {table_name}")).scalar() or 0)
                     except Exception:

@@ -455,6 +455,67 @@ def parse_openfoam_courant_history(log_text: str) -> Dict[str, Any]:
     }
 
 
+
+def cleanup_stale_case_artifacts(
+    root_dir: Path,
+    *,
+    max_age_hours: float = 24.0,
+    active_names: Optional[set[str]] = None,
+) -> Dict[str, Any]:
+    """Remove stale temporary/case directories older than ``max_age_hours`` safely inside ``root_dir``."""
+    import shutil
+    import time
+
+    resolved_root = root_dir.resolve()
+    removed: list[str] = []
+    reclaimed_bytes = 0
+    if not resolved_root.is_dir():
+        return {"removed_count": 0, "reclaimed_bytes": 0, "removed": removed}
+
+    cutoff = time.time() - max(0.05, float(max_age_hours)) * 3600.0
+    protected = active_names or set()
+    for entry in resolved_root.iterdir():
+        if entry.name in protected or entry.name.startswith("."):
+            continue
+        try:
+            target = entry.resolve()
+            if not target.is_relative_to(resolved_root) or target == resolved_root:
+                continue
+            st = entry.lstat()
+            if st.st_mtime >= cutoff:
+                continue
+            if entry.is_symlink() or entry.is_file():
+                sz = st.st_size
+                entry.unlink(missing_ok=True)
+                reclaimed_bytes += sz
+                removed.append(entry.name)
+            elif entry.is_dir():
+                sz = sum(p.stat().st_size for p in target.rglob("*") if p.is_file())
+                shutil.rmtree(target, ignore_errors=False)
+                reclaimed_bytes += sz
+                removed.append(entry.name)
+        except OSError:
+            continue
+
+    return {"removed_count": len(removed), "reclaimed_bytes": reclaimed_bytes, "removed": removed}
+
+
+def _on_worker_ready_cleanup(**_kwargs: Any) -> None:
+    try:
+        ttl_h = float(os.getenv("NASEER_STALE_CASE_TTL_HOURS", "72"))
+        if ttl_h <= 0:
+            return
+        raw_root = (os.getenv("NASEER_JOB_DIR") or os.getenv("CAE_WORK_DIR") or "").strip()
+        if raw_root:
+            cleanup_stale_case_artifacts(Path(raw_root), max_age_hours=ttl_h)
+    except Exception:
+        pass
+
+
+if worker_ready is not None:
+    worker_ready.connect(_on_worker_ready_cleanup)
+
+
 def _terminate_process_group(proc: "subprocess.Popen[str]", grace_sec: float = 5.0) -> None:
     """Stop a solver and every child it spawned (mpirun ranks, ccx threads), not only the direct child."""
     if proc.poll() is not None:
@@ -2204,7 +2265,7 @@ def _openfoam_env() -> Dict[str, str]:
             merged_ld.append(entry)
     if merged_ld:
         env["LD_LIBRARY_PATH"] = ":".join(merged_ld)
-    return env
+    return _scrub_secret_env(env)
 
 
 def _which_openfoam(binary: str, env: Optional[Mapping[str, str]] = None) -> Optional[str]:
@@ -4084,7 +4145,7 @@ def call_openfoam_solver(data: Mapping[str, Any]) -> PhysicsResult:
     if compressible:
         extra_solvers += (
             "  rho { solver PCG; preconditioner DIC; tolerance 1e-6; relTol 0; }\n"
-            "  rhoFinal { $rho; }\n"
+            "  rhoFinal { $rho; relTol 0; }\n"
         )
 
     (case_dir / "system" / "fvSolution").write_text(
@@ -5359,7 +5420,7 @@ def call_calculix_solver(data: Mapping[str, Any]) -> PhysicsResult:
         raise RuntimeError("CalculiX ccx is not installed in the worker container")
 
     requested_cores = _requested_parallel_cores(data)
-    ccx_env = {**os.environ, "OMP_NUM_THREADS": str(requested_cores), "OMP_DYNAMIC": "FALSE"}
+    ccx_env = _scrub_secret_env({**os.environ, "OMP_NUM_THREADS": str(requested_cores), "OMP_DYNAMIC": "FALSE"})
 
     physics_type = classify_physics(data)
     jobs_dir = Path(os.getenv("NASEER_JOB_DIR", "/app/jobs" if Path("/app/jobs").exists() else "jobs"))
@@ -6675,7 +6736,8 @@ def call_elmer_solver(data: Mapping[str, Any]) -> PhysicsResult:
     shutil.copy2(mesh_res["msh_path"], msh_target)
 
     # Convert Gmsh MSH -> Elmer mesh format
-    conv = subprocess.run([elmer_grid, "14", "2", "model.msh", "-autoclean"], cwd=case_dir, preexec_fn=get_solver_preexec_fn(), text=True, capture_output=True, timeout=90, check=False)
+    elmer_env = _scrub_secret_env(os.environ)
+    conv = subprocess.run([elmer_grid, "14", "2", "model.msh", "-autoclean"], cwd=case_dir, preexec_fn=get_solver_preexec_fn(), env=elmer_env, text=True, capture_output=True, timeout=90, check=False)
     if conv.returncode != 0:
         raise RuntimeError(f"ElmerGrid failed: {(conv.stderr or conv.stdout)[-2000:]}")
 
@@ -6828,7 +6890,7 @@ Solver 1
   Linear System Iterative Method = BiCGStab
   Linear System Max Iterations = 1000
   Linear System Convergence Tolerance = 1.0e-8
-  Linear System Preconditioning = none
+  Linear System Preconditioning = ILU1
 End
 Solver 2
   Equation = MGDynamicsCalc
@@ -6918,6 +6980,8 @@ End
         part_proc = subprocess.run(
             [elmer_grid, "2", "2", "model", "-metis", str(requested_cores), "3"],
             cwd=case_dir,
+            preexec_fn=get_solver_preexec_fn(),
+            env=elmer_env,
             text=True,
             capture_output=True,
             timeout=90,
@@ -6927,6 +6991,8 @@ End
             mpi_proc = subprocess.run(
                 [mpirun, "--allow-run-as-root", "--oversubscribe", "-np", str(requested_cores), elmer_mpi],
                 cwd=case_dir,
+                preexec_fn=get_solver_preexec_fn(),
+                env=elmer_env,
                 text=True,
                 capture_output=True,
                 timeout=180,
@@ -6943,6 +7009,7 @@ End
         proc = _run_streaming_command(
             [elmer_solver],
             cwd=case_dir,
+            env=elmer_env,
             timeout=300,
             log_path=case_dir / "solver.log",
             append_log=False,

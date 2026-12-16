@@ -910,7 +910,7 @@ def run_precice_coupled_simulation(
         "  UFinal { $U; relTol 0; }\n"
         "  cellDisplacement { solver PCG; preconditioner DIC; tolerance 1e-6; relTol 0; }\n"
         "}\n"
-        "PIMPLE { nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 0; }\n",
+        "PIMPLE { nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 1; }\n",
         encoding="utf-8",
     )
 

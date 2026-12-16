@@ -258,6 +258,7 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    shm_size: ${NASEER_WORKER_SHM_SIZE:-2g}
     pids_limit: 512
     mem_limit: ${NASEER_WORKER_MEM_LIMIT:-6g}
     cpus: ${NASEER_WORKER_CPUS:-4.0}
