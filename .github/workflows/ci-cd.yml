@@ -18,7 +18,8 @@ jobs:
       - name: Install backend test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install fastapi pydantic uvicorn httpx python-multipart numpy scipy pandas sqlalchemy openpyxl trimesh meshio boto3 celery redis
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglu1-mesa libxrender1 libxcursor1 libxft2 libxinerama1
+          pip install fastapi pydantic uvicorn httpx python-multipart numpy scipy pandas sqlalchemy openpyxl trimesh meshio boto3 celery redis pyyaml gmsh pyvista optuna
       - name: Syntax verification (py_compile)
         run: |
           python -m py_compile main.py physics_solver.py universal_dispatcher.py cae_repository.py vv_regression_suite.py enterprise_security.py object_storage.py backend/*.py
