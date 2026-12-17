@@ -356,6 +356,7 @@ class RefinementTests(unittest.TestCase):
 
 
 class MeshStudyTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ccx"), "Requires CalculiX ccx binary (runs inside worker container)")
     def test_real_thermal_solver_study(self):
         study = run_mesh_study(_thermal_payload(0.1), "Thermal_Transient", None, universal_dispatcher.execute_simulation)
         expected_cells = [50, 200, 1600] if shutil.which("ccx") else [25, 100, 400]
@@ -371,6 +372,7 @@ class MeshStudyTests(unittest.TestCase):
         values = [level["key_result"] for level in study["levels"]]
         self.assertLess(max(values) - min(values), 1.0)
 
+    @unittest.skipUnless(shutil.which("ccx"), "Requires CalculiX ccx binary (runs inside worker container)")
     def test_study_refuses_when_the_solver_ignores_the_mesh(self):
         def fixed_mesh(payload):
             return universal_dispatcher.execute_simulation(_thermal_payload(0.1))
@@ -379,6 +381,7 @@ class MeshStudyTests(unittest.TestCase):
             run_mesh_study(_thermal_payload(0.1), "Thermal_Transient", None, fixed_mesh)
         self.assertEqual(raised.exception.code, "MESH_NOT_REFINED")
 
+    @unittest.skipUnless(shutil.which("ccx"), "Requires CalculiX ccx binary (runs inside worker container)")
     def test_solver_error_names_the_failing_level(self):
         calls = []
 

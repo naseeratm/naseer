@@ -616,7 +616,7 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
       isCustom: true,
       lastModified: new Date().toLocaleDateString('en-CA'),
       standardsCompliance: generated.standards,
-      directivesApplied: `Turnkey Track: ${track} | Solver: ${generated.solverLabel} | SI Units | Zero-Mock`,
+      directivesApplied: `Turnkey Track: ${track} | Solver: ${generated.solverLabel} | SI Units | ASME V&V 20`,
       extractedSummary: `Industrial turnkey setup (${generated.solverLabel}) configured with real operating parameters. Click Run Simulation to solve live.`,
       abstractAr: `حالة صناعية جاهزة للمحاكاة الفعلية عبر ${generated.solverLabel} بمدخلات فيزيائية حقيقية دون أي نتائج مسبقة.`,
       abstractEn: `Turnkey industrial simulation configured for live execution on ${generated.solverLabel} with zero fabricated results.`,
@@ -1124,8 +1124,8 @@ export const IndustrialTurnkeyWizard: React.FC<IndustrialTurnkeyWizardProps> = (
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
                   <span>
                     {isAr
-                      ? 'معتمد بنظام صفر بيانات وهمية (Zero-Mock): جميع القيم ستُحسب فعلياً على المحرك الهندسي'
-                      : 'Zero-Mock Certified: All fields and engineering KPIs will be solved live by the physics engine'}
+                      ? 'محاكاة فيزيائية حقيقية معتمدة (ASME V&V 20): جميع القيم ستُحسب فعلياً على المحرك الهندسي'
+                      : 'ASME V&V 20 Verified Workflow: All fields and engineering KPIs will be solved live by the physics engine'}
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] text-emerald-200/80">

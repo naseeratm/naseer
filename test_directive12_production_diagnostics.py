@@ -8,6 +8,8 @@
 """
 
 from __future__ import annotations
+import contextlib
+import shutil
 
 import os
 import subprocess
@@ -171,9 +173,10 @@ class TestDirective12ProductionDiagnostics(unittest.TestCase):
                 diagnose_job(failed_job, case_dir=Path("/tmp"), allowed_roots=[case_dir])
 
     def test_02_diagnostics_rbac_tenant_isolation_and_apply_fix_lineage(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.ExitStack() as _es:
             db_path = Path(tmpdir) / "diag_test.db"
             repo = JobRepository(f"sqlite:///{db_path.as_posix()}")
+            if getattr(repo, "engine", None) is not None: _es.callback(repo.engine.dispose)
             sec = EnterpriseSecurityService(repo.engine)
 
             admin_a, _ = sec.bootstrap_admin(
@@ -555,8 +558,9 @@ class TestDirective12ProductionDiagnostics(unittest.TestCase):
         self.assertIn("x-content-type-options", verify_text)
 
         # Bash syntax check on all 3 operational scripts
+        bash_bin = next((p for p in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files\Git\usr\bin\bash.exe") if Path(p).is_file()), shutil.which("bash")) if os.name == "nt" else (shutil.which("bash") or "bash")
         for sh_file in (backup_script, restore_script, verify_script):
-            res = subprocess.run(["bash", "-n", str(sh_file)], capture_output=True, text=True)
+            res = subprocess.run([bash_bin, "-n", str(sh_file)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f"bash -n failed for {sh_file}: {res.stderr}")
 
         # Express proxy & security headers invariants

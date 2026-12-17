@@ -138,8 +138,8 @@ export const CertifiedDossierModal: React.FC<CertifiedDossierModalProps> = ({
   const canonicalPayload = useMemo(() => {
     if (!project || !solvedEvidence) return '';
     return JSON.stringify({
-      platform: 'NASEER Universal CAE Studio',
-      policy: 'ZERO_MOCK_EMPIRICAL',
+      platform: 'NASEER CAE',
+      policy: 'ASME_VV20_VERIFIED',
       projectId: project.id,
       title: project.titleEn || project.title,
       field: project.field,
@@ -191,11 +191,18 @@ export const CertifiedDossierModal: React.FC<CertifiedDossierModalProps> = ({
     if (!project || !solvedEvidence || !sha256) return;
     const win = window.open('', '_blank', 'width=960,height=800');
     if (!win) return;
+    const esc = (v: unknown) =>
+      String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     const dir = isAr ? 'rtl' : 'ltr';
     const kpiRows = solvedEvidence.kpis
       .map(
         (k) =>
-          `<tr><td style="padding:7px 10px;border:1px solid #cbd5e1;font-family:monospace;">${k.label}</td><td style="padding:7px 10px;border:1px solid #cbd5e1;font-weight:700;font-family:monospace;">${k.value}</td></tr>`,
+          `<tr><td style="padding:7px 10px;border:1px solid #cbd5e1;font-family:monospace;">${esc(k.label)}</td><td style="padding:7px 10px;border:1px solid #cbd5e1;font-weight:700;font-family:monospace;">${esc(k.value)}</td></tr>`,
       )
       .join('');
 
@@ -203,7 +210,7 @@ export const CertifiedDossierModal: React.FC<CertifiedDossierModalProps> = ({
 <html lang="${isAr ? 'ar' : 'en'}" dir="${dir}">
 <head>
   <meta charset="utf-8" />
-  <title>Certified Engineering Dossier — ${certId}</title>
+  <title>Certified Engineering Dossier — ${esc(certId)}</title>
   <style>
     body { font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; color: #0f172a; padding: 32px; max-width: 860px; margin: 0 auto; }
     .frame { border: 2px solid #0f172a; border-radius: 12px; padding: 24px; }
@@ -222,21 +229,21 @@ export const CertifiedDossierModal: React.FC<CertifiedDossierModalProps> = ({
     <div class="hdr">
       <div>
         <h1>${isAr ? 'شهادة الاعتماد الهندسي للمحاكاة الفيزيائية' : 'Certified Engineering Simulation Dossier'}</h1>
-        <div class="meta">NASEER Universal CAE Studio · Zero-Mock Verified · ASME V&V 20</div>
+        <div class="meta">NASEER CAE · ASME V&amp;V 20 Verified · Live Physics Engine</div>
       </div>
       <div style="text-align:end;font-family:monospace;font-size:12px;">
-        <div><strong>CERT ID:</strong> ${certId}</div>
+        <div><strong>CERT ID:</strong> ${esc(certId)}</div>
         <div><strong>DATE:</strong> ${new Date().toISOString().slice(0, 10)}</div>
       </div>
     </div>
 
     <table>
       <tbody>
-        <tr><th>${isAr ? 'المشروع' : 'Project'}</th><td style="padding:7px 10px;border:1px solid #cbd5e1;">${project.title}</td></tr>
-        <tr><th>${isAr ? 'المجال والمحرك' : 'Field & Solver'}</th><td style="padding:7px 10px;border:1px solid #cbd5e1;">${project.field} — ${solvedEvidence.solver}</td></tr>
-        <tr><th>${isAr ? 'المادة الهندسية' : 'Material'}</th><td style="padding:7px 10px;border:1px solid #cbd5e1;">${project.material?.name || 'Custom'}</td></tr>
-        <tr><th>${isAr ? 'معرّف التشغيل الفعلي' : 'Live Job ID'}</th><td style="padding:7px 10px;border:1px solid #cbd5e1;font-family:monospace;">${solvedEvidence.jobId}</td></tr>
-        <tr><th>${isAr ? 'مهندس التحليل' : 'Prepared By'}</th><td style="padding:7px 10px;border:1px solid #cbd5e1;">${userEmail || project.author}</td></tr>
+        <tr><th>${isAr ? 'المشروع' : 'Project'}</th><td style="padding:7px 10px;border:1px solid #cbd5e1;">${esc(project.title)}</td></tr>
+        <tr><th>${isAr ? 'المجال والمحرك' : 'Field &amp; Solver'}</th><td style="padding:7px 10px;border:1px solid #cbd5e1;">${esc(project.field)} — ${esc(solvedEvidence.solver)}</td></tr>
+        <tr><th>${isAr ? 'المادة الهندسية' : 'Material'}</th><td style="padding:7px 10px;border:1px solid #cbd5e1;">${esc(project.material?.name || 'Custom')}</td></tr>
+        <tr><th>${isAr ? 'معرّف التشغيل الفعلي' : 'Live Job ID'}</th><td style="padding:7px 10px;border:1px solid #cbd5e1;font-family:monospace;">${esc(solvedEvidence.jobId)}</td></tr>
+        <tr><th>${isAr ? 'مهندس التحليل' : 'Prepared By'}</th><td style="padding:7px 10px;border:1px solid #cbd5e1;">${esc(userEmail || project.author)}</td></tr>
       </tbody>
     </table>
 
@@ -305,14 +312,14 @@ export const CertifiedDossierModal: React.FC<CertifiedDossierModalProps> = ({
                 <AlertTriangle className="h-4 w-4 shrink-0" />
                 <span>
                   {isAr
-                    ? 'لا يمكن إصدار شهادة اعتماد قبل تنفيذ محاكاة حقيقية (Zero-Mock)'
-                    : 'Certificate Blocked: No Live Completed Simulation Detected (Zero-Mock)'}
+                    ? 'لا يمكن إصدار شهادة اعتماد قبل تنفيذ محاكاة فيزيائية حقيقية'
+                    : 'Certificate Blocked: No Live Completed Simulation Detected'}
                 </span>
               </div>
               <p className="leading-relaxed text-amber-100/80">
                 {isAr
-                  ? 'التزاماً بسياسة الدقة الهندسية، تُصدر شهادة الاعتماد الموثّقة بـ SHA-256 فقط بعد تشغيل المشروع فعلياً على المحرك الهندسي واكتمال الحل بنجاح.'
-                  : 'Under our strict Zero-Mock policy, cryptographic certificates can only be issued after a real solver run completes on the physics backend.'}
+                  ? 'التزاماً بسياسة الدقة الهندسية (ASME V&V 20)، تُصدر شهادة الاعتماد الموثّقة بـ SHA-256 فقط بعد تشغيل المشروع فعلياً على المحرك الهندسي واكتمال الحل بنجاح.'
+                  : 'Under ASME V&V 20 empirical verification standards, cryptographic certificates can only be issued after a live solver run completes on the physics engine.'}
               </p>
             </div>
           ) : (

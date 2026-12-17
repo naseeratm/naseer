@@ -114,6 +114,8 @@ export function CloudServerSettingsModal({
 
   const [clusterTelemetry, setClusterTelemetry] = useState<ClusterStatusTelemetry | null>(null);
   const [copiedBash, setCopiedBash] = useState(false);
+  const [downloadingArtifact, setDownloadingArtifact] = useState<string | null>(null);
+  const [artifactDownloadError, setArtifactDownloadError] = useState<string | null>(null);
 
   useEffect(() => {
     setFormData(config);
@@ -301,6 +303,43 @@ curl http://127.0.0.1:8000/api/cluster/status`;
     navigator.clipboard.writeText(text);
     setCopiedBash(true);
     setTimeout(() => setCopiedBash(false), 2500);
+  };
+
+  const handleDownloadClusterArtifact = async (endpoint: string, filename: string) => {
+    setArtifactDownloadError(null);
+    setDownloadingArtifact(filename);
+    try {
+      const res = await fetch(endpoint, { headers: withEnterpriseAuthHeaders() });
+      if (!res.ok) {
+        const msg =
+          res.status === 401 || res.status === 403
+            ? isAr
+              ? 'يتطلب تنزيل ملفات النشر صلاحية مدير (Admin).'
+              : 'Administrator privileges are required to download cluster deployment files.'
+            : isAr
+              ? `تعذّر تنزيل ${filename} (HTTP ${res.status}).`
+              : `Failed to download ${filename} (HTTP ${res.status}).`;
+        setArtifactDownloadError(msg);
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setArtifactDownloadError(
+        isAr
+          ? `فشل الاتصال بالخادم أثناء تنزيل ${filename}.`
+          : `Network error while downloading ${filename}: ${err?.message || 'unreachable'}`,
+      );
+    } finally {
+      setDownloadingArtifact(null);
+    }
   };
 
   const liveHealth = cloudTestResult?.details || clusterTelemetry || systemMetrics?.pythonDetails;
@@ -727,22 +766,32 @@ curl http://127.0.0.1:8000/api/cluster/status`;
                 </h3>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href="/api/cluster/compose-file"
-                  download="docker-compose.cluster.yml"
-                  className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition-colors"
+                <button
+                  type="button"
+                  disabled={downloadingArtifact !== null}
+                  onClick={() => handleDownloadClusterArtifact('/api/cluster/compose-file', 'docker-compose.cluster.yml')}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-50 text-sky-300 border border-sky-500/30 transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>{isAr ? 'تنزيل docker-compose.cluster.yml' : 'Download docker-compose.cluster.yml'}</span>
-                </a>
-                <a
-                  href="/api/cluster/deploy-script"
-                  download="deploy-hpc-cluster.sh"
-                  className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition-colors"
+                  <span>
+                    {downloadingArtifact === 'docker-compose.cluster.yml'
+                      ? isAr ? 'جاري التنزيل...' : 'Downloading...'
+                      : isAr ? 'تنزيل docker-compose.cluster.yml' : 'Download docker-compose.cluster.yml'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={downloadingArtifact !== null}
+                  onClick={() => handleDownloadClusterArtifact('/api/cluster/deploy-script', 'deploy-hpc-cluster.sh')}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 text-emerald-300 border border-emerald-500/30 transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>{isAr ? 'تنزيل deploy-hpc-cluster.sh' : 'Download deploy-hpc-cluster.sh'}</span>
-                </a>
+                  <span>
+                    {downloadingArtifact === 'deploy-hpc-cluster.sh'
+                      ? isAr ? 'جاري التنزيل...' : 'Downloading...'
+                      : isAr ? 'تنزيل deploy-hpc-cluster.sh' : 'Download deploy-hpc-cluster.sh'}
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={copyClusterScalingBash}
@@ -753,6 +802,11 @@ curl http://127.0.0.1:8000/api/cluster/status`;
                 </button>
               </div>
             </div>
+            {artifactDownloadError && (
+              <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+                {artifactDownloadError}
+              </div>
+            )}
             <pre
               dir="ltr"
               className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-emerald-400 overflow-x-auto text-left"

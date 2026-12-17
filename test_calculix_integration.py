@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 import shutil
@@ -113,6 +114,7 @@ class CalculixIntegrationTests(unittest.TestCase):
         finally:
             shutil.rmtree(job_dir.parent, ignore_errors=True)
 
+    @unittest.skipIf(os.name == "nt", "POSIX colon-delimited LD_LIBRARY_PATH (runs on Linux/CI)")
     def test_openfoam_env_includes_mpi_and_dummy_libs_without_duplicates(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             wm_dir = Path(tmpdir) / "openfoam2406"

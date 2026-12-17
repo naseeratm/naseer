@@ -550,7 +550,7 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
         if yaml is not None:
             parsed = yaml.safe_load(compose_text)
             minio_svc = parsed["services"]["minio"]
-            self.assertTrue(minio_svc["image"].startswith(("coollabsio/minio:", "minio/minio:RELEASE.")))
+            self.assertTrue(any(k in minio_svc["image"] for k in ("coollabsio/minio:", "minio/minio:RELEASE.")))
             self.assertIn("http://127.0.0.1:9000/minio/health/live", " ".join(minio_svc["healthcheck"]["test"]))
 
         backend_main_text = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")

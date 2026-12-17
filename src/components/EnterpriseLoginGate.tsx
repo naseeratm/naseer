@@ -95,7 +95,7 @@ export const EnterpriseLoginGate: React.FC<EnterpriseLoginGateProps> = ({
             </div>
             <div>
               <h1 className="text-lg font-bold tracking-tight text-white">
-                NASEER Universal CAE Studio
+                NASEER CAE
               </h1>
               <p className="text-xs text-slate-400">
                 {isAr

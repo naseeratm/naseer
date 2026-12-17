@@ -146,13 +146,13 @@ export const InteractiveUserManualModal: React.FC<InteractiveUserManualModalProp
     <span class="badge">CalculiX FEA</span>
     <span class="badge">Gmsh 3D</span>
     <span class="badge">ElmerFEM</span>
-    <span class="badge">Zero-Mock Verified</span>
+    <span class="badge">ASME V&amp;V 20 Verified</span>
   </div>
   ${rowsHtml}
   <div class="footer">${
     isAr
-      ? 'تم توليد هذا الدليل مباشرةً من منصة NASEER Universal CAE Studio — جميع الحسابات والنتائج تخضع لسياسة صفر بيانات وهمية (Zero-Mock) ومعايير ASME V&V 20.'
-      : 'Generated directly from NASEER Universal CAE Studio — All simulations follow strict Zero-Mock empirical integrity and ASME V&V 20 standards.'
+      ? 'تم توليد هذا الدليل مباشرةً من منصة NASEER CAE — جميع الحسابات والنتائج مستخرجة فعلياً من المحركات الفيزيائية وفق معايير ASME V&V 20.'
+      : 'Generated directly from NASEER CAE — All simulations are solved live on physics engines under ASME V&V 20 empirical integrity standards.'
   }</div>
 </body>
 </html>`);
@@ -181,8 +181,8 @@ export const InteractiveUserManualModal: React.FC<InteractiveUserManualModalProp
               </h2>
               <p className="text-xs text-slate-400">
                 {isAr
-                  ? 'خريطة العمل الكاملة خطوة بخطوة داخل منصة NASEER Universal CAE Studio'
-                  : 'Complete step-by-step workflow reference for NASEER Universal CAE Studio'}
+                  ? 'خريطة العمل الكاملة خطوة بخطوة داخل منصة NASEER CAE'
+                  : 'Complete step-by-step workflow reference for NASEER CAE'}
               </p>
             </div>
           </div>
@@ -211,7 +211,7 @@ export const InteractiveUserManualModal: React.FC<InteractiveUserManualModalProp
           {[
             { id: 'workflow' as ManualTab, ar: 'تسلسل العمل (6 محطات)', en: '6-Stage Workflow' },
             { id: 'solvers' as ManualTab, ar: 'المحركات والخدمات المتاحة', en: 'Solvers & Capabilities' },
-            { id: 'zeromock' as ManualTab, ar: 'سياسة الدقة والاعتماد (Zero-Mock)', en: 'Zero-Mock & ASME V&V 20' },
+            { id: 'zeromock' as ManualTab, ar: 'سياسة الدقة والاعتماد (ASME V&V 20)', en: 'Verification & ASME V&V 20' },
           ].map((t) => (
             <button
               key={t.id}
@@ -299,8 +299,8 @@ export const InteractiveUserManualModal: React.FC<InteractiveUserManualModalProp
                   <ShieldCheck className="h-4 w-4" />
                   <span>
                     {isAr
-                      ? 'الالتزام الصارم بقاعدة صفر بيانات وهمية (Strict Zero-Mock Policy)'
-                      : 'Strict Zero-Mock Empirical Integrity Policy'}
+                      ? 'الالتزام الصارم بدقة المحاكاة الفيزيائية الحقيقية (ASME V&V 20)'
+                      : 'Strict Empirical Solver Integrity (ASME V&V 20)'}
                   </span>
                 </div>
                 <p className="mt-1.5 text-emerald-100/85">

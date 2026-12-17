@@ -34,7 +34,7 @@ RUN pip install --upgrade pip setuptools wheel && \
 COPY main.py file_parser.py physics_solver.py universal_dispatcher.py cae_repository.py vv_regression_suite.py enterprise_security.py object_storage.py ./
 COPY backend/ ./backend/
 COPY deploy/ ./deploy/
-COPY docker-compose.enterprise.yml ./
+COPY docker-compose.enterprise.yml docker-compose.cluster.yml deploy-hpc-cluster.sh ./
 COPY .github/workflows/ci-cd.yml ./.github/workflows/ci-cd.yml
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
