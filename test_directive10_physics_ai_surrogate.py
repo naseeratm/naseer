@@ -96,6 +96,8 @@ class TestDirective10PhysicsAISurrogate(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
+        if getattr(self, 'repo', None) is not None and getattr(self.repo, 'engine', None) is not None:
+            self.repo.engine.dispose()
         self._tmpdir.cleanup()
 
     # 1. Exact GP Math & UQ (Matérn 5/2 and RBF + 2D Response Surface + Extrapolation)

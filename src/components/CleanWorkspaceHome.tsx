@@ -232,7 +232,7 @@ export const CleanWorkspaceHome: React.FC<CleanWorkspaceHomeProps> = ({
                     : '3-Step Industrial Turnkey Wizard (Factory & R&D Ready)'}
                 </h2>
                 <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                  Zero-Mock · OpenFOAM · CalculiX
+                  ASME V&amp;V 20 · OpenFOAM · CalculiX
                 </span>
               </div>
               <p className="mt-1 text-xs leading-relaxed text-slate-300">

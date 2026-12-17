@@ -1142,6 +1142,36 @@ async def cluster_status(http_request: Request):
     return _inspect_celery_cluster()
 
 
+@app.get("/api/cluster/compose-file")
+async def download_cluster_compose_file(http_request: Request):
+    """Serve the multi-worker HPC Docker Compose blueprint (Admin-only, production Caddy-compatible)."""
+    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
+    app_root = Path(__file__).resolve().parent
+    compose_path = (app_root / "docker-compose.cluster.yml").resolve()
+    if compose_path.parent != app_root or not compose_path.is_file():
+        raise HTTPException(status_code=404, detail="docker-compose.cluster.yml not found on server")
+    return Response(
+        content=compose_path.read_text(encoding="utf-8"),
+        media_type="text/yaml; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="docker-compose.cluster.yml"'},
+    )
+
+
+@app.get("/api/cluster/deploy-script")
+async def download_cluster_deploy_script(http_request: Request):
+    """Serve the Ubuntu HPC cluster deployment script (Admin-only, production Caddy-compatible)."""
+    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
+    app_root = Path(__file__).resolve().parent
+    script_path = (app_root / "deploy-hpc-cluster.sh").resolve()
+    if script_path.parent != app_root or not script_path.is_file():
+        raise HTTPException(status_code=404, detail="deploy-hpc-cluster.sh not found on server")
+    return Response(
+        content=script_path.read_text(encoding="utf-8"),
+        media_type="text/x-shellscript; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="deploy-hpc-cluster.sh"'},
+    )
+
+
 @app.get("/api/cloud/status")
 async def get_cloud_status(http_request: Request):
     """Native authenticated FastAPI cloud/cluster status (production Caddy-compatible, Zero-Mock)."""

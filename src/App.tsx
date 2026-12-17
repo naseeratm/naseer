@@ -1,44 +1,18 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { HeatmapCanvas } from './HeatmapCanvas';
-import {
-  Layers,
-  Grid3X3,
-  Palette,
-  ShieldCheck,
-  Table as TableIcon,
-  FileText,
-  Cpu,
-  Upload,
-  RotateCcw,
-  FolderOpen,
-  Save,
-  Check,
-  X,
-  PlusCircle,
-  Database,
-  Sliders,
-  Cloud,
-  Printer,
-  FileSpreadsheet,
-  FileCode,
-  Globe,
-  FlaskConical,
-  Download,
-  Sparkles,
-  Target,
-  Shield,
-} from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import {
   ThesisProject,
   BoundaryCondition,
   CloudServerConfig,
 } from './types/thesis';
-import { StudioHeader, HeaderMenuGroup } from './components/StudioHeader';
-import { SimulationTree, TreeAction } from './components/SimulationTree';
+import { StudioHeader } from './components/StudioHeader';
+import { SimulationTree } from './components/SimulationTree';
 import type { BoundaryMarker } from './components/Interactive3DViewport';
 import { PropertiesPanel, PanelDocument } from './components/PropertiesPanel';
 import { SolverConsole } from './components/SolverConsole';
 import { CleanWorkspaceHome } from './components/CleanWorkspaceHome';
+import { buildStudioMenuGroups, buildStudioStepActions } from './utils/studioMenus';
 import { ErrorBoundary, PanelLoadingFallback } from './components/ErrorBoundary';
 import {
   DEFAULT_SIMULATION_INPUTS,
@@ -648,348 +622,41 @@ export default function App() {
 
   const isViewer = session.isReadOnlyViewer;
 
-  const stepActions: Record<WorkflowStep, TreeAction[]> = {
-    geometry: [
-      {
-        id: 'import',
-        label: locale === 'ar' ? 'استيراد نموذج CAD' : 'Import Model',
-        icon: <Upload className="h-3.5 w-3.5" />,
-        onClick: () => setIsUploadModalOpen(true),
-        disabled: isViewer,
-        title: isViewer ? t.badgeReadOnly : undefined,
-      },
-    ],
-    mesh: [
-      {
-        id: 'generator',
-        label: locale === 'ar' ? 'مولّد الشبكة (Gmsh)' : 'Mesh Generator',
-        icon: <Grid3X3 className="h-3.5 w-3.5" />,
-        onClick: () => setIsMeshGeneratorOpen(true),
-        disabled: isViewer,
-        title: isViewer ? t.badgeReadOnly : undefined,
-      },
-      {
-        id: 'study',
-        label: locale === 'ar' ? 'دراسة استقلالية الشبكة (GCI)' : 'Mesh Study (GCI)',
-        icon: <Layers className="h-3.5 w-3.5" />,
-        onClick: () => openDocument('mesh'),
-      },
-    ],
-    physics: [
-      {
-        id: 'wizard',
-        label: locale === 'ar' ? 'معالج القنوات والموائع النانوية' : 'Duct & Nanofluid Wizard',
-        icon: <FlaskConical className="h-3.5 w-3.5 text-emerald-400" />,
-        onClick: () => openDocument('wizard'),
-        disabled: isViewer,
-        title: isViewer ? t.badgeReadOnly : undefined,
-      },
-      {
-        id: 'materials',
-        label: locale === 'ar' ? 'مكتبة المواد (38 مادة)' : 'Materials Database',
-        icon: <Database className="h-3.5 w-3.5" />,
-        onClick: () => setIsMaterialsModalOpen(true),
-      },
-      {
-        id: 'sweep',
-        label: locale === 'ar' ? 'المسح البارامتري' : 'Parametric Sweep',
-        icon: <Sliders className="h-3.5 w-3.5" />,
-        onClick: () => setIsParametricSweepOpen(true),
-        disabled: isViewer,
-        title: isViewer ? t.badgeReadOnly : undefined,
-      },
-    ],
-    boundaries: [],
-    contacts: [
-      {
-        id: 'setup',
-        label: locale === 'ar' ? 'ملخص الأسطح المتلامسة' : 'Interface Overview',
-        icon: <Cpu className="h-3.5 w-3.5" />,
-        onClick: () => openDocument('overview'),
-      },
-    ],
-    solution: [
-      {
-        id: 'setup',
-        label: locale === 'ar' ? 'إعداد وتشغيل المحرك' : 'Solver Setup',
-        icon: <Cpu className="h-3.5 w-3.5" />,
-        onClick: () => openDocument('overview'),
-      },
-    ],
-    post: [
-      {
-        id: 'contours',
-        label: locale === 'ar' ? 'الكنتور والمتجهات (3D)' : 'Contours & Vectors',
-        icon: <Palette className="h-3.5 w-3.5" />,
-        onClick: () => openDocument('contours'),
-      },
-      {
-        id: 'validation',
-        label: locale === 'ar' ? 'التحقق والمطابقة' : 'Validation',
-        icon: <ShieldCheck className="h-3.5 w-3.5" />,
-        onClick: () => openDocument('validation'),
-      },
-      {
-        id: 'tables',
-        label: locale === 'ar' ? 'جداول البيانات' : 'Data Tables',
-        icon: <TableIcon className="h-3.5 w-3.5" />,
-        onClick: () => openDocument('tables'),
-      },
-      {
-        id: 'report',
-        label: locale === 'ar' ? 'التقرير الهندسي المعتمد' : 'Certified Report',
-        icon: <FileText className="h-3.5 w-3.5" />,
-        onClick: () => openDocument('report'),
-      },
-    ],
-  };
+  const stepActions = buildStudioStepActions({
+    locale,
+    isViewer,
+    openDocument,
+    onOpenUpload: () => setIsUploadModalOpen(true),
+    onOpenMeshGenerator: () => setIsMeshGeneratorOpen(true),
+    onOpenMaterials: () => setIsMaterialsModalOpen(true),
+    onOpenParametricSweep: () => setIsParametricSweepOpen(true),
+  });
 
-  const menuGroups: HeaderMenuGroup[] = [
-    {
-      id: 'project',
-      label: t.menuProject,
-      items: [
-        {
-          id: 'new',
-          label: t.newProject,
-          icon: <PlusCircle className="h-3.5 w-3.5" />,
-          onClick: () => setIsNewProjectModalOpen(true),
-          disabled: isViewer,
-          disabledBadge: isViewer ? t.badgeReadOnly : undefined,
-          title: isViewer ? 'Read-Only Viewer role cannot create projects' : 'Create a new engineering CAE simulation project',
-        },
-        {
-          id: 'industrial-wizard',
-          label: locale === 'ar' ? 'المعالج الصناعي (3 خطوات)' : 'Industrial Wizard (3-Step)',
-          icon: <Cpu className="h-3.5 w-3.5 text-sky-400" />,
-          onClick: () => setIsIndustrialWizardOpen(true),
-          disabled: isViewer,
-          disabledBadge: isViewer ? t.badgeReadOnly : undefined,
-          title: 'Launch 3-step industrial turnkey wizard for Heat Exchangers, Pumps, ASME Vessels & Battery Thermal',
-        },
-        {
-          id: 'library',
-          label: t.projectsLibrary,
-          icon: <FolderOpen className="h-3.5 w-3.5 text-sky-400" />,
-          onClick: () => setIsProjectsLibraryOpen(true),
-          title: 'Open multi-tenant workspace projects, revisions & collaborator access',
-        },
-        {
-          id: 'import',
-          label: t.importFiles,
-          icon: <Upload className="h-3.5 w-3.5" />,
-          onClick: () => setIsUploadModalOpen(true),
-          disabled: isViewer,
-          disabledBadge: isViewer ? t.badgeReadOnly : undefined,
-          title: isViewer ? 'Read-Only Viewer role cannot import files' : 'Import CAD geometry (.step/.stl/.iges), mesh, or solver deck',
-        },
-        {
-          id: 'save',
-          label: t.saveToLibrary,
-          icon: <Save className="h-3.5 w-3.5" />,
-          onClick: workspace.handleSaveCurrentProject,
-          disabled: !hasProject || isViewer,
-          disabledBadge: isViewer ? t.badgeReadOnly : !hasProject ? t.badgeRequiresProject : undefined,
-          title: isViewer
-            ? 'Read-Only Viewer role cannot save revisions'
-            : hasProject
-              ? 'Save immutable snapshot revision to workspace server'
-              : 'Open or create a project first',
-        },
-        {
-          id: 'workflow',
-          label: t.workflowGuide,
-          icon: <Layers className="h-3.5 w-3.5 text-sky-400" />,
-          onClick: () => setCurrentProject(null),
-          title: 'Return to workspace dashboard & guided CAE workflow',
-        },
-        {
-          id: 'close',
-          label: t.closeProject,
-          icon: <RotateCcw className="h-3.5 w-3.5" />,
-          onClick: () => setCurrentProject(null),
-          disabled: !hasProject,
-          disabledBadge: !hasProject ? t.badgeRequiresProject : undefined,
-          title: hasProject ? 'Close active project and return home' : 'No active project open',
-        },
-      ],
-    },
-    {
-      id: 'tools',
-      label: t.menuTools,
-      items: [
-        {
-          id: 'user-manual',
-          label: locale === 'ar' ? 'دليل الباحث والمهندس (PDF)' : 'Researcher & Engineer Manual (PDF)',
-          icon: <FileText className="h-3.5 w-3.5 text-sky-400" />,
-          onClick: () => setIsUserManualOpen(true),
-          title: 'Open interactive step-by-step platform manual with PDF export',
-        },
-        {
-          id: 'wizard',
-          label: t.ductWizard,
-          icon: <FlaskConical className="h-3.5 w-3.5 text-emerald-400" />,
-          onClick: () => openDocument('wizard'),
-          disabled: !hasProject || isViewer,
-          disabledBadge: isViewer ? t.badgeReadOnly : !hasProject ? t.badgeRequiresProject : undefined,
-          title: 'Internal duct, heat-exchanger & nanofluid parametric setup wizard',
-        },
-        {
-          id: 'mesh',
-          label: t.meshGenerator,
-          icon: <Grid3X3 className="h-3.5 w-3.5" />,
-          onClick: () => setIsMeshGeneratorOpen(true),
-          disabled: isViewer,
-          disabledBadge: isViewer ? t.badgeReadOnly : undefined,
-          title: 'Gmsh tetrahedral/hexahedral mesh generator & checkMesh quality verifier',
-        },
-        {
-          id: 'materials',
-          label: t.materialsDb,
-          icon: <Database className="h-3.5 w-3.5" />,
-          onClick: () => setIsMaterialsModalOpen(true),
-          disabled: !hasProject,
-          disabledBadge: !hasProject ? t.badgeRequiresProject : undefined,
-          title: hasProject
-            ? 'Open ASME standard & workspace custom materials database'
-            : 'Open a project to inspect or assign materials',
-        },
-        {
-          id: 'sweep',
-          label: t.parametricSweep,
-          icon: <Sliders className="h-3.5 w-3.5" />,
-          onClick: () => setIsParametricSweepOpen(true),
-          disabled: !hasProject || isViewer,
-          disabledBadge: isViewer ? t.badgeReadOnly : !hasProject ? t.badgeRequiresProject : undefined,
-          title: hasProject
-            ? 'Design of Experiments (DOE) multi-case parametric sweep'
-            : 'Open a project to run a parametric sweep',
-        },
-        {
-          id: 'physics-ai',
-          label: locale === 'ar' ? 'النموذج البديل الذكي (Physics-AI)' : 'Physics-AI Surrogate (GP + UQ)',
-          icon: <Sparkles className="h-3.5 w-3.5 text-sky-400" />,
-          onClick: () => openDocument('physics_ai'),
-          disabled: !hasProject,
-          disabledBadge: !hasProject ? t.badgeRequiresProject : undefined,
-          title: 'Train exact Gaussian Process / Kriging surrogates from real workspace runs with UQ & Docker verification',
-        },
-        {
-          id: 'optimization',
-          label: locale === 'ar' ? 'التحسين التصميمي (Pareto + Adjoint)' : 'Design Optimization (Pareto + Adjoint)',
-          icon: <Target className="h-3.5 w-3.5 text-emerald-400" />,
-          onClick: () => openDocument('optimization'),
-          disabled: !hasProject,
-          disabledBadge: !hasProject ? t.badgeRequiresProject : undefined,
-          title: 'Bayesian GP-EI/ParEGO multi-objective Pareto optimization & OpenFOAM adjointOptimisationFoam',
-        },
-      ],
-    },
-    {
-      id: 'export',
-      label: t.menuExport,
-      items: [
-        {
-          id: 'certified-dossier',
-          label: locale === 'ar' ? 'شهادة الاعتماد الهندسي (SHA-256)' : 'Certified Engineering Dossier (SHA-256)',
-          icon: <Shield className="h-3.5 w-3.5 text-emerald-400" />,
-          onClick: () => setIsCertifiedDossierOpen(true),
-          disabled: !hasProject,
-          title: 'Issue tamper-evident SHA-256 certified engineering report for a completed live solve',
-        },
-        {
-          id: 'solver-zip',
-          label: t.solverZip,
-          icon: <Download className="h-3.5 w-3.5 text-sky-400" />,
-          onClick: () => activeSolverTaskId && handleDownloadSolverCase(activeSolverTaskId),
-          disabled: !activeSolverTaskId,
-          disabledBadge: !activeSolverTaskId ? t.badgeRunRequired : undefined,
-          title: activeSolverTaskId
-            ? 'Download real solver case deck (OpenFOAM / CalculiX / Elmer / VTK / solver.log) as ZIP'
-            : 'Run a solver job first to export its real case archive',
-        },
-        {
-          id: 'word',
-          label: t.exportWord,
-          icon: <FileText className="h-3.5 w-3.5" />,
-          onClick: () => runExport('word'),
-          disabled: !hasCompletedRun,
-          disabledBadge: !hasCompletedRun ? t.badgeRunRequired : undefined,
-          title: hasCompletedRun
-            ? 'Export certified B2B engineering simulation report (.doc) with tables & contours'
-            : 'Requires a completed simulation run',
-        },
-        {
-          id: 'html',
-          label: t.exportHtml,
-          icon: <Globe className="h-3.5 w-3.5" />,
-          onClick: () => runExport('html'),
-          disabled: !hasCompletedRun,
-          disabledBadge: !hasCompletedRun ? t.badgeRunRequired : undefined,
-          title: hasCompletedRun
-            ? 'Export standalone ASME V&V 20 design verification report (HTML)'
-            : 'Requires a completed simulation run',
-        },
-        {
-          id: 'latex',
-          label: t.exportLatex,
-          icon: <FileCode className="h-3.5 w-3.5" />,
-          onClick: () => runExport('latex'),
-          disabled: !hasCompletedRun,
-          disabledBadge: !hasCompletedRun ? t.badgeRunRequired : undefined,
-          title: hasCompletedRun
-            ? 'Export structured technical LaTeX report (.tex)'
-            : 'Requires a completed simulation run',
-        },
-        {
-          id: 'csv',
-          label: t.exportCsv,
-          icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
-          onClick: () => runExport('csv'),
-          disabled: !hasCompletedRun,
-          disabledBadge: !hasCompletedRun ? t.badgeRunRequired : undefined,
-          title: hasCompletedRun
-            ? 'Export raw simulation matrices & validation tables (.csv)'
-            : 'Requires completed simulation results',
-        },
-        {
-          id: 'print',
-          label: t.printReport,
-          icon: <Printer className="h-3.5 w-3.5" />,
-          onClick: handlePrint,
-          disabled: !hasCompletedRun,
-          disabledBadge: !hasCompletedRun ? t.badgeRunRequired : undefined,
-          title: hasCompletedRun
-            ? 'Print certified engineering verification report'
-            : 'Requires completed simulation results',
-        },
-      ],
-    },
-    ...(isAdmin
-      ? [
-          {
-            id: 'settings',
-            label: t.menuInfrastructure,
-            items: [
-              {
-                id: 'cloud',
-                label: t.hpcCluster,
-                icon: <Cloud className="h-3.5 w-3.5" />,
-                onClick: () => setIsCloudModalOpen(true),
-                title: 'Configure workspace MPI/OpenMP cluster, workers & server-synced HPC settings',
-              },
-              {
-                id: 'enterprise',
-                label: t.enterpriseConsole,
-                icon: <ShieldCheck className="h-3.5 w-3.5 text-sky-400" />,
-                onClick: () => setIsEnterpriseModalOpen(true),
-                title: 'Multi-tenant RBAC, Core-Hours metering, storage quotas, global job queue, S3 & K8s',
-              },
-            ],
-          },
-        ]
-      : []),
-  ];
+  const menuGroups = buildStudioMenuGroups({
+    locale,
+    isViewer,
+    isAdmin,
+    hasProject,
+    hasCompletedRun,
+    activeSolverTaskId,
+    openDocument,
+    onOpenNewProject: () => setIsNewProjectModalOpen(true),
+    onOpenIndustrialWizard: () => setIsIndustrialWizardOpen(true),
+    onOpenProjectsLibrary: () => setIsProjectsLibraryOpen(true),
+    onOpenUpload: () => setIsUploadModalOpen(true),
+    onSaveProject: workspace.handleSaveCurrentProject,
+    onCloseProject: () => setCurrentProject(null),
+    onOpenUserManual: () => setIsUserManualOpen(true),
+    onOpenMeshGenerator: () => setIsMeshGeneratorOpen(true),
+    onOpenMaterials: () => setIsMaterialsModalOpen(true),
+    onOpenParametricSweep: () => setIsParametricSweepOpen(true),
+    onOpenCertifiedDossier: () => setIsCertifiedDossierOpen(true),
+    onDownloadSolverCase: handleDownloadSolverCase,
+    onRunExport: runExport,
+    onPrint: handlePrint,
+    onOpenCloudModal: () => setIsCloudModalOpen(true),
+    onOpenEnterpriseModal: () => setIsEnterpriseModalOpen(true),
+  });
 
   useEffect(() => {
     if (currentProject && pendingWizardInputsRef.current) {

@@ -18,16 +18,45 @@ jobs:
       - name: Install backend test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install fastapi pydantic uvicorn httpx numpy scipy sqlalchemy openpyxl trimesh boto3
+          pip install fastapi pydantic uvicorn httpx python-multipart numpy scipy pandas sqlalchemy openpyxl trimesh meshio boto3 celery redis
       - name: Syntax verification (py_compile)
         run: |
-          python -m py_compile main.py physics_solver.py universal_dispatcher.py cae_repository.py vv_regression_suite.py enterprise_security.py object_storage.py
-      - name: Run full unit test & V&V suite
+          python -m py_compile main.py physics_solver.py universal_dispatcher.py cae_repository.py vv_regression_suite.py enterprise_security.py object_storage.py backend/*.py
+      - name: Run full Python unit, security, red-team & V&V verification suite
         run: |
-          python -m unittest test_result_schema.py test_solver.py test_global_parity.py test_vv_regression_suite.py test_phase3_nonlinear.py test_phase4_enterprise.py -v
+          python -m unittest \
+            test_result_schema.py \
+            test_solver.py \
+            test_global_parity.py \
+            test_vv_regression_suite.py \
+            test_phase3_nonlinear.py \
+            test_phase4_enterprise.py \
+            test_async_heartbeat_sse.py \
+            test_calculix_integration.py \
+            test_openfoam_integration.py \
+            test_directive02_cleanup_and_reports.py \
+            test_directive03_cad_gci_checkmesh.py \
+            test_directive04_volumetric_post.py \
+            test_directive06_cad_occ.py \
+            test_directive07_multiphysics_restart.py \
+            test_directive08_projects_saas.py \
+            test_directive10_enterprise_saas.py \
+            test_directive10_physics_ai_surrogate.py \
+            test_directive11_design_optimization.py \
+            test_directive11_hardening_and_curves.py \
+            test_directive12_production_diagnostics.py \
+            test_pre_duel_security_hardening.py \
+            test_gate1_security.py \
+            test_gate3_sandbox.py \
+            test_red_team_wave1.py \
+            test_red_team_wave2a.py \
+            test_red_team_wave2b.py \
+            test_red_team_wave3.py \
+            test_vv_metrics.VVMetricsTests \
+            -v
 
   frontend-build:
-    name: TypeScript Lint & Vite Production Build
+    name: TypeScript Lint, Unit Tests & Vite Production Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,6 +82,13 @@ jobs:
           else
             npm run lint
           fi
+      - name: Run frontend architecture, sanitizer & parser unit tests
+        run: |
+          npx tsx --test \
+            src/utils/binaryMeshDecoder.test.ts \
+            src/utils/workbenchArchitecture.test.ts \
+            src/utils/htmlSanitizer.test.ts \
+            src/utils/spreadsheetReader.test.ts
       - name: Production Vite bundle
         run: |
           if [ -f bun.lock ]; then
@@ -67,9 +103,13 @@ jobs:
     needs: [python-verification, frontend-build]
     steps:
       - uses: actions/checkout@v4
-      - name: Validate shell & Slurm scripts
+      - name: Validate shell, Slurm & Caddy configs
         run: |
           bash -n docker-entrypoint-worker.sh
           bash -n deploy/slurm/submit_naseer_job.sbatch
+          bash -n deploy/deploy_vps.sh
+          bash -n deploy/backup_restore.sh
+          bash -n scripts/verify-production-stack.sh
+          grep -q "Content-Security-Policy" deploy/Caddyfile
       - name: Build API container image
         run: docker build -f Dockerfile.api -t naseer-cae-api:ci .

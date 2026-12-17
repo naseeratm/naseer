@@ -2849,7 +2849,7 @@ export const Interactive3DViewport: React.FC<Interactive3DViewportProps> = ({
 
             <button
               type="button"
-              title="Toggle 3D Surface Gradient Magnitude |∇φ| computed directly on solved VTK triangles (Zero-Mock)"
+              title="Toggle 3D Surface Gradient Magnitude |∇φ| computed directly on solved VTK triangles"
               onClick={() => setShowSurfaceGradient((v) => !v)}
               className={`flex h-7 shrink-0 items-center gap-1 px-2 rounded-lg font-mono text-[11px] font-semibold transition-colors ${
                 showSurfaceGradient

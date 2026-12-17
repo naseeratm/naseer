@@ -268,6 +268,7 @@ class TestOpenFOAMIntegration(unittest.TestCase):
             self.assertIn("nusselt_number", outcome)
             self.assertGreater(outcome["nusselt_number"], 0.0)
 
+    @unittest.skipIf(os.name == "nt", "POSIX extensionless executable discovery (runs on Linux/CI)")
     def test_which_openfoam_resolves_from_wm_project_dir_without_bashrc(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             wm_dir = Path(tmpdir) / "openfoam2406"

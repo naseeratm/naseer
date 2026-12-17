@@ -602,5 +602,56 @@ describe('Unified EN/AR Parity, Modal RBAC & Dark Scrollbar Invariants', () => {
       'CloudServerSettingsModal must set explicit RTL/LTR direction on verification banners',
     );
   });
+
+  it('enforces Wave 1 production parity: FastAPI cluster downloads, Caddy CSP, scalable compose, CI coverage, and unified NASEER CAE branding', () => {
+    const mainPy = readRepoFile('main.py');
+    assert.match(mainPy, /@app\.get\("\/api\/cluster\/compose-file"\)/, 'main.py must serve /api/cluster/compose-file in production');
+    assert.match(mainPy, /@app\.get\("\/api\/cluster\/deploy-script"\)/, 'main.py must serve /api/cluster/deploy-script in production');
+
+    const dockerfileApi = readRepoFile('Dockerfile.api');
+    assert.match(dockerfileApi, /docker-compose\.cluster\.yml/, 'Dockerfile.api must bundle docker-compose.cluster.yml');
+    assert.match(dockerfileApi, /deploy-hpc-cluster\.sh/, 'Dockerfile.api must bundle deploy-hpc-cluster.sh');
+
+    const cloudModal = readRepoFile('src/components/CloudServerSettingsModal.tsx');
+    assert.doesNotMatch(
+      cloudModal,
+      /href="\/api\/cluster\/(?:compose-file|deploy-script)"/,
+      'CloudServerSettingsModal must not use unauthenticated anchor hrefs for Admin cluster downloads',
+    );
+    assert.match(
+      cloudModal,
+      /handleDownloadClusterArtifact/,
+      'CloudServerSettingsModal must download cluster files with withEnterpriseAuthHeaders()',
+    );
+
+    const caddyfile = readRepoFile('deploy/Caddyfile');
+    assert.match(caddyfile, /Content-Security-Policy/, 'deploy/Caddyfile must set Content-Security-Policy in production');
+
+    const prodCompose = readRepoFile('docker-compose.production.yml');
+    assert.doesNotMatch(prodCompose, /minio:latest/, 'docker-compose.production.yml must pin MinIO to a deterministic release tag');
+    assert.doesNotMatch(
+      prodCompose,
+      /container_name:\s*naseer_prod_worker/,
+      'docker-compose.production.yml worker service must not set a static container_name so --scale worker=N works',
+    );
+
+    const ciYaml = readRepoFile('.github/workflows/ci-cd.yml');
+    assert.match(ciYaml, /test_gate1_security\.py/, 'ci-cd.yml must run Gate 1 security tests');
+    assert.match(ciYaml, /test_red_team_wave3\.py/, 'ci-cd.yml must run red-team wave tests');
+    assert.match(ciYaml, /workbenchArchitecture\.test\.ts/, 'ci-cd.yml must run TypeScript architecture tests');
+
+    for (const relPath of [
+      'src/components/EnterpriseLoginGate.tsx',
+      'src/components/CertifiedDossierModal.tsx',
+      'src/components/InteractiveUserManualModal.tsx',
+      'src/components/IndustrialTurnkeyWizard.tsx',
+      'src/components/CleanWorkspaceHome.tsx',
+    ]) {
+      const src = readRepoFile(relPath);
+      assert.doesNotMatch(src, /NASEER Universal CAE Studio/, `${relPath} must use unified NASEER CAE branding`);
+      assert.doesNotMatch(src, /Zero-Mock/, `${relPath} must not display internal Zero-Mock jargon to end users`);
+    }
+  });
 });
+
 

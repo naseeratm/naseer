@@ -91,6 +91,8 @@ class TestDirective11DesignOptimization(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
+        if getattr(self, 'repo', None) is not None and getattr(self.repo, 'engine', None) is not None:
+            self.repo.engine.dispose()
         self._tmpdir.cleanup()
 
     # 1. Bayesian GP-EI, Hard Constraints & 2D ParEGO Pareto Frontier
