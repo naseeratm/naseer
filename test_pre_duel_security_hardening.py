@@ -171,6 +171,9 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
                     def health(self):
                         return {"enabled": True, "backend": "local_archive", "reachable": True}
 
+                    def status(self):
+                        return self.health()
+
                     def list_archives(self, limit: int = 50):
                         return [
                             {"uri": f"local://{ws_a}/task-alpha-1_case.tar.gz", "filename": "task-alpha-1_case.tar.gz", "size_bytes": 1024},
@@ -220,7 +223,7 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
                         headers={"Authorization": f"Bearer {tok_admin_a}"},
                     )
                     self.assertEqual(r_audit_admin.status_code, 200)
-                    audit_rows = r_audit_admin.json()["audit_logs"]
+                    audit_rows = r_audit_admin.json()["logs"]
                     self.assertTrue(all(row["workspace_id"] == ws_a for row in audit_rows))
                     self.assertFalse(any(row["action"] == "TEST_ACTION_BETA" for row in audit_rows))
 
@@ -244,9 +247,11 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
                     self.assertEqual(client.get("/api/telemetry/live").status_code, 401)
                     r_tel = client.get("/api/telemetry/live", headers={"Authorization": f"Bearer {tok_viewer_a}"})
                     self.assertEqual(r_tel.status_code, 200)
-                    recent_ids = [j["task_id"] for j in r_tel.json()["recent_jobs"]]
-                    self.assertIn("task-alpha-1", recent_ids)
-                    self.assertNotIn("task-beta-1", recent_ids)
+                    active_a = r_tel.json().get("active_job") or {}
+                    self.assertEqual(active_a.get("task_id"), "task-alpha-1")
+                    r_tel_b = client.get("/api/telemetry/live", headers={"Authorization": f"Bearer {tok_admin_b}"})
+                    self.assertEqual(r_tel_b.status_code, 200)
+                    self.assertEqual((r_tel_b.json().get("active_job") or {}).get("task_id"), "task-beta-1")
 
                     # GET /api/vv/benchmarks -> requires viewer auth
                     self.assertEqual(client.get("/api/vv/benchmarks").status_code, 401)
@@ -269,7 +274,7 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
         self.assertNotEqual(ws_dir_a, ws_dir_b)
 
         if HAS_FASTAPI_TESTCLIENT and main_app_module is not None:
-            with tempfile.TemporaryDirectory() as tmpdir:
+            with tempfile.TemporaryDirectory() as tmpdir, contextlib.ExitStack() as _es:
                 tmp_root = Path(tmpdir).resolve()
                 uploads_root = tmp_root / "uploads"
                 uploads_root.mkdir(parents=True, exist_ok=True)
@@ -280,6 +285,7 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
 
                 db_path = tmp_root / "upload_test.db"
                 repo = JobRepository(f"sqlite:///{db_path.as_posix()}")
+                _es.callback(repo.engine.dispose)
                 sec = EnterpriseSecurityService(repo.engine)
                 admin_a, tok_a = sec.bootstrap_admin(
                     email="admin@alpha.io",
@@ -306,13 +312,14 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
                 with (
                     patch.object(main_app_module, "job_repository", repo),
                     patch.object(main_app_module, "security_service", sec),
-                    patch.object(main_app_module, "_CAD_UPLOADS_ROOT", uploads_root),
                     patch.dict(
                         os.environ,
                         {
                             "NASEER_RATE_LIMIT_ENABLED": "0",
                             "NASEER_AUTH_MODE": "enforced",
                             "NASEER_MAX_UPLOAD_MB": "1",
+                            "NASEER_JOB_DIR": str(tmpdir),
+                            "CAE_WORK_DIR": str(tmpdir),
                         },
                     ),
                 ):
@@ -326,7 +333,7 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
                         headers={"Authorization": f"Bearer {tok_a}"},
                     )
                     self.assertEqual(r_up.status_code, 200, r_up.text)
-                    saved_path = Path(r_up.json()["saved_path"]).resolve()
+                    saved_path = Path(r_up.json()["uploaded_file_path"]).resolve()
                     self.assertTrue(saved_path.is_file())
                     self.assertEqual(saved_path.parent.name, main_app_module._safe_workspace_segment(ws_a))
 
@@ -335,8 +342,8 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
 
                     with self.assertRaises(HTTPException) as cross_exc:
                         main_app_module._resolve_confined_cad_upload_path(str(saved_path), workspace_id=ws_b)
-                    self.assertEqual(cross_exc.value.status_code, 403)
-                    self.assertEqual(cross_exc.value.detail["code"], "CROSS_WORKSPACE_CAD_PATH")
+                    self.assertEqual(cross_exc.exception.status_code, 403)
+                    self.assertEqual(cross_exc.exception.detail["code"], "CROSS_WORKSPACE_CAD_PATH")
 
                     # Same-workspace path resolves cleanly
                     self.assertEqual(
@@ -366,8 +373,8 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
                         self.assertIn("controlDict", zf.namelist())
 
                     # 5) Export archive size cap -> 413 EXPORT_ARCHIVE_TOO_LARGE
-                    (case_dir / "big_field.bin").write_bytes(os.urandom(256 * 1024))
-                    with patch.dict(os.environ, {"NASEER_MAX_EXPORT_ZIP_MB": "0.05"}):
+                    (case_dir / "big_field.bin").write_bytes(os.urandom(1024 * 1024 + 65536))
+                    with patch.dict(os.environ, {"NASEER_MAX_EXPORT_ZIP_MB": "1"}):
                         r_zip_big = client.get(
                             "/api/jobs/task-export-1/export-case",
                             headers={"Authorization": f"Bearer {tok_a}"},
@@ -384,9 +391,10 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
 
     def test_03_compute_quota_402_on_sweep_mesh_study_vv_and_mesh_generate(self) -> None:
         if HAS_FASTAPI_TESTCLIENT and main_app_module is not None:
-            with tempfile.TemporaryDirectory() as tmpdir:
+            with tempfile.TemporaryDirectory() as tmpdir, contextlib.ExitStack() as _es:
                 db_path = Path(tmpdir) / "quota_test.db"
                 repo = JobRepository(f"sqlite:///{db_path.as_posix()}")
+                _es.callback(repo.engine.dispose)
                 sec = EnterpriseSecurityService(repo.engine)
                 saas = EnterpriseSaaSStore(repo.engine)
 
@@ -423,7 +431,7 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
 
                     r_sweep = client.post(
                         "/api/parametric-sweep",
-                        json={"parameter": "inlet_velocity", "values": [1.0, 2.0]},
+                        json={"simulation_type": "CFD_Incompressible", "fluid_density": 998.0, "dynamic_viscosity": 0.001, "sweep_parameter": "velocity", "values": [1.0, 2.0]},
                         headers=headers,
                     )
                     self.assertEqual(r_sweep.status_code, 402)
@@ -431,7 +439,7 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
 
                     r_gci = client.post(
                         "/api/mesh-study",
-                        json={"mesh_sizes": [0.08, 0.04, 0.02]},
+                        json={"simulation_type": "Thermal_Transient"},
                         headers=headers,
                     )
                     self.assertEqual(r_gci.status_code, 402)
@@ -469,9 +477,10 @@ class TestPreDuelSecurityHardening(unittest.TestCase):
         self.assertIn("await asyncio.to_thread(parse_engineering_file", main_src)
 
         if HAS_FASTAPI_TESTCLIENT and main_app_module is not None:
-            with tempfile.TemporaryDirectory() as tmpdir:
+            with tempfile.TemporaryDirectory() as tmpdir, contextlib.ExitStack() as _es:
                 db_path = Path(tmpdir) / "native_routes.db"
                 repo = JobRepository(f"sqlite:///{db_path.as_posix()}")
+                _es.callback(repo.engine.dispose)
                 sec = EnterpriseSecurityService(repo.engine)
                 admin_a, tok_a = sec.bootstrap_admin(
                     email="admin@native.io",

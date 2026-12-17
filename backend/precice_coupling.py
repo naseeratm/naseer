@@ -84,23 +84,31 @@ def _find_openfoam_precice_adapter() -> Optional[str]:
         ]
     )
     foam_root = Path(os.environ.get("WM_PROJECT_DIR", "/usr/lib/openfoam/openfoam2406"))
-    if foam_root.exists():
-        for cand in foam_root.glob("platforms/*/lib"):
-            search_dirs.append(cand)
+    try:
+        if foam_root.exists():
+            for cand in foam_root.glob("platforms/*/lib"):
+                search_dirs.append(cand)
+    except OSError:
+        pass
 
     seen: set[str] = set()
     for base in search_dirs:
         key = str(base)
-        if key in seen or not base.exists():
+        if key in seen:
             continue
         seen.add(key)
-        direct = base / lib_name
-        if direct.is_file():
-            return str(direct)
-        if base == Path("/root/OpenFOAM"):
-            for match in base.rglob(lib_name):
-                if match.is_file():
-                    return str(match)
+        try:
+            if not base.exists():
+                continue
+            direct = base / lib_name
+            if direct.is_file():
+                return str(direct)
+            if base == Path("/root/OpenFOAM"):
+                for match in base.rglob(lib_name):
+                    if match.is_file():
+                        return str(match)
+        except OSError:
+            continue
     return None
 
 

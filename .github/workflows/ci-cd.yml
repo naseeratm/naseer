@@ -53,7 +53,7 @@ jobs:
             test_red_team_wave2a.py \
             test_red_team_wave2b.py \
             test_red_team_wave3.py \
-            test_vv_metrics.VVMetricsTests \
+            test_vv_metrics.py \
             -v
 
   frontend-build:
