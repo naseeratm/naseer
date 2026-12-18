@@ -72,7 +72,11 @@ export function CloudServerSettingsModal({
 }: CloudServerSettingsModalProps) {
   const isAr = locale === 'ar';
   const [formData, setFormData] = useState<CloudServerConfig>(config);
-  const [workerReplicas, setWorkerReplicas] = useState<number>(4);
+  const [workerReplicas, setWorkerReplicas] = useState<number>(1);
+  const [fastReplicas, setFastReplicas] = useState<number>(1);
+  const [fastCores, setFastCores] = useState<number>(2);
+  const [heavyReplicas, setHeavyReplicas] = useState<number>(1);
+  const [heavyCores, setHeavyCores] = useState<number>(4);
   const [isTestingCloud, setIsTestingCloud] = useState(false);
   const [isRefreshingCluster, setIsRefreshingCluster] = useState(false);
   const [cloudTestResult, setCloudTestResult] = useState<{
@@ -291,16 +295,19 @@ export function CloudServerSettingsModal({
     onClose();
   };
 
-  const copyClusterScalingBash = () => {
-    const text = `# Windows PowerShell (${workerReplicas} Workers x ${formData.parallelCores} MPI Cores = ${workerReplicas * formData.parallelCores} Total Cores):
-$env:NASEER_MPI_CORES_PER_WORKER="${formData.parallelCores}"; docker compose -f docker-compose.cluster.yml up -d --scale worker=${workerReplicas}
+  const plannedWorkers = fastReplicas + workerReplicas + heavyReplicas;
+  const plannedCores = fastReplicas * fastCores + workerReplicas * formData.parallelCores + heavyReplicas * heavyCores;
+  const clusterScalingCommands = `# Windows PowerShell (${plannedWorkers} Workers: Fast ${fastReplicas}x${fastCores}c + Std ${workerReplicas}x${formData.parallelCores}c + Heavy ${heavyReplicas}x${heavyCores}c = ${plannedCores} Cores):
+$env:NASEER_FAST_MPI_CORES="${fastCores}"; $env:NASEER_FAST_WORKER_CPUS="${fastCores}.0"; $env:NASEER_MPI_CORES_PER_WORKER="${formData.parallelCores}"; $env:NASEER_WORKER_CPUS="${formData.parallelCores}.0"; $env:NASEER_HEAVY_MPI_CORES="${heavyCores}"; $env:NASEER_HEAVY_WORKER_CPUS="${heavyCores}.0"; docker compose -p naseer -f docker-compose.production.yml up -d --scale worker-fast=${fastReplicas} --scale worker=${workerReplicas} --scale worker-heavy=${heavyReplicas}
 
 # Linux / macOS Bash:
-NASEER_MPI_CORES_PER_WORKER=${formData.parallelCores} docker compose -f docker-compose.cluster.yml up -d --scale worker=${workerReplicas}
+NASEER_FAST_MPI_CORES=${fastCores} NASEER_FAST_WORKER_CPUS=${fastCores}.0 NASEER_MPI_CORES_PER_WORKER=${formData.parallelCores} NASEER_WORKER_CPUS=${formData.parallelCores}.0 NASEER_HEAVY_MPI_CORES=${heavyCores} NASEER_HEAVY_WORKER_CPUS=${heavyCores}.0 docker compose -p naseer -f docker-compose.production.yml up -d --scale worker-fast=${fastReplicas} --scale worker=${workerReplicas} --scale worker-heavy=${heavyReplicas}
 
-# Verify Live Cluster Status:
-curl http://127.0.0.1:8000/api/cluster/status`;
-    navigator.clipboard.writeText(text);
+# Verify Live Cluster & 3 Queues:
+curl http://localhost/api/health`;
+
+  const copyClusterScalingBash = () => {
+    navigator.clipboard.writeText(clusterScalingCommands);
     setCopiedBash(true);
     setTimeout(() => setCopiedBash(false), 2500);
   };
@@ -701,7 +708,7 @@ curl http://127.0.0.1:8000/api/cluster/status`;
 
               <div>
                 <label className="block text-xs text-slate-400 mb-1">
-                  {isAr ? 'عدد حاويات العمال المتوازية (Worker Replicas):' : 'Parallel Worker Replicas:'}
+                  {isAr ? 'نسخ البركة القياسية (Standard · worker):' : 'Standard Pool Replicas (worker):'}
                 </label>
                 <select
                   disabled={readOnly}
@@ -729,7 +736,7 @@ curl http://127.0.0.1:8000/api/cluster/status`;
 
               <div>
                 <label className="block text-xs text-slate-400 mb-1">
-                  {isAr ? 'أنوية MPI/OpenMP لكل عامل (Cores/Worker):' : 'MPI/OpenMP Cores per Worker:'}
+                  {isAr ? 'أنوية البركة القياسية (Cores/Worker):' : 'Standard Cores / Worker (MPI):'}
                 </label>
                 <select
                   disabled={readOnly}
@@ -745,6 +752,52 @@ curl http://127.0.0.1:8000/api/cluster/status`;
                   <option value={64}>64 Cores / Worker</option>
                 </select>
               </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+              <div className="rounded-lg border border-emerald-500/20 bg-slate-900/60 p-3 space-y-2">
+                <div className="text-[11px] font-semibold text-emerald-300">
+                  {isAr ? 'البركة السريعة (worker-fast · queue_fast)' : 'Fast Pool (worker-fast · queue_fast)'}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-1">{isAr ? 'عدد النسخ:' : 'Replicas:'}</label>
+                    <select disabled={readOnly} value={fastReplicas} onChange={(e) => setFastReplicas(Number(e.target.value))} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 font-mono">
+                      {[0, 1, 2, 3, 4].map((n) => <option key={n} value={n}>{n} {isAr ? 'عامل' : n === 1 ? 'Worker' : 'Workers'}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-1">{isAr ? 'أنوية/عامل:' : 'Cores / Worker:'}</label>
+                    <select disabled={readOnly} value={fastCores} onChange={(e) => setFastCores(Number(e.target.value))} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 font-mono">
+                      {[1, 2, 4].map((c) => <option key={c} value={c}>{c} Cores</option>)}
+                    </select>
+                  </div>
+                </div>
+              </div>
+              <div className="rounded-lg border border-purple-500/20 bg-slate-900/60 p-3 space-y-2">
+                <div className="text-[11px] font-semibold text-purple-300">
+                  {isAr ? 'البركة الثقيلة (worker-heavy · queue_heavy)' : 'Heavy Pool (worker-heavy · queue_heavy)'}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-1">{isAr ? 'عدد النسخ:' : 'Replicas:'}</label>
+                    <select disabled={readOnly} value={heavyReplicas} onChange={(e) => setHeavyReplicas(Number(e.target.value))} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 font-mono">
+                      {[0, 1, 2, 4].map((n) => <option key={n} value={n}>{n} {isAr ? 'عامل' : n === 1 ? 'Worker' : 'Workers'}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-1">{isAr ? 'أنوية/عامل:' : 'Cores / Worker:'}</label>
+                    <select disabled={readOnly} value={heavyCores} onChange={(e) => setHeavyCores(Number(e.target.value))} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 font-mono">
+                      {[2, 4, 8, 16, 32].map((c) => <option key={c} value={c}>{c} Cores</option>)}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/25 bg-sky-500/5 px-3 py-1.5 text-[11px] font-mono text-sky-200">
+              <span>{isAr ? 'التوزيع المخطط في الأمر أدناه:' : 'Planned Allocation in Command Below:'}</span>
+              <span className="font-semibold text-sky-300">
+                {plannedWorkers}w · {plannedCores} Cores (Fast {fastReplicas}×{fastCores}c · Std {workerReplicas}×{formData.parallelCores}c · Heavy {heavyReplicas}×{heavyCores}c)
+              </span>
             </div>
             <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] leading-relaxed text-amber-200/90">
               <strong className="text-amber-300">Live Telemetry:</strong>{' '}
@@ -811,14 +864,7 @@ curl http://127.0.0.1:8000/api/cluster/status`;
               dir="ltr"
               className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-emerald-400 overflow-x-auto text-left"
             >
-              {`# Windows PowerShell (${workerReplicas} Parallel Workers x ${formData.parallelCores} MPI Cores = ${workerReplicas * formData.parallelCores} Total Cores):
-$env:NASEER_MPI_CORES_PER_WORKER="${formData.parallelCores}"; docker compose -f docker-compose.cluster.yml up -d --scale worker=${workerReplicas}
-
-# Linux / macOS Bash:
-NASEER_MPI_CORES_PER_WORKER=${formData.parallelCores} docker compose -f docker-compose.cluster.yml up -d --scale worker=${workerReplicas}
-
-# Verify Live Cluster Status:
-curl http://127.0.0.1:8000/api/cluster/status`}
+              {clusterScalingCommands}
             </pre>
           </div>
 
