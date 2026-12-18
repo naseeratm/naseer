@@ -55,6 +55,7 @@ jobs:
             test_red_team_wave3.py \
             test_vv_metrics.py \
             test_phase2_heavy_load_queues.py \
+            test_phase3_ops_resilience.py \
             -v
 
   frontend-build:

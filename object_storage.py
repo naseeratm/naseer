@@ -270,6 +270,87 @@ class ObjectStorageService:
                 )
         return items
 
+    def prune_old_archives(
+        self,
+        *,
+        max_age_days: int = 30,
+        dry_run: bool = False,
+        allowed_prefixes: Optional[List[str]] = None,
+        workspace_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Prune archived case ZIPs older than ``max_age_days`` from S3/MinIO or local archive dir."""
+        safe_days = max(1, int(max_age_days))
+        cutoff_ts = datetime.now(timezone.utc).timestamp() - (safe_days * 86400)
+        ws_marker = f"/{workspace_id.strip()}/" if workspace_id and workspace_id.strip() else None
+
+        def _matches_scope(uri: str, archive_name: str) -> bool:
+            if allowed_prefixes is None and ws_marker is None:
+                return True
+            if ws_marker and ws_marker in uri:
+                return True
+            if allowed_prefixes and any(archive_name.startswith(p) for p in allowed_prefixes):
+                return True
+            return False
+
+        cfg = self._s3_config()
+        if cfg["bucket"]:
+            try:
+                client = self._create_boto_client()
+                paginator = client.get_paginator("list_objects_v2")
+                to_delete: List[Dict[str, Any]] = []
+                for page in paginator.paginate(Bucket=cfg["bucket"], Prefix="cases/"):
+                    for obj in page.get("Contents", []):
+                        key = str(obj.get("Key") or "")
+                        lm = obj.get("LastModified")
+                        if not key or lm is None:
+                            continue
+                        lm_dt = lm if lm.tzinfo is not None else lm.replace(tzinfo=timezone.utc)
+                        if lm_dt.timestamp() > cutoff_ts:
+                            continue
+                        archive_name = Path(key).name
+                        uri = f"s3://{cfg['bucket']}/{key}"
+                        if not _matches_scope(uri, archive_name):
+                            continue
+                        to_delete.append({"key": key, "archive_name": archive_name, "size_bytes": int(obj.get("Size", 0))})
+                if not dry_run and to_delete:
+                    for i in range(0, len(to_delete), 1000):
+                        chunk = [{"Key": item["key"]} for item in to_delete[i : i + 1000]]
+                        client.delete_objects(Bucket=cfg["bucket"], Delete={"Objects": chunk})
+                return {
+                    "backend": "s3",
+                    "dry_run": dry_run,
+                    "max_age_days": safe_days,
+                    "pruned_count": len(to_delete),
+                    "freed_bytes": sum(item["size_bytes"] for item in to_delete),
+                    "pruned_archives": [item["archive_name"] for item in to_delete],
+                }
+            except Exception as exc:
+                raise ObjectStorageError(502, f"S3/MinIO archive prune failed: {exc}") from exc
+
+        pruned_names: List[str] = []
+        freed_bytes = 0
+        if self.local_archive_dir.exists():
+            for path in sorted(self.local_archive_dir.glob("*.zip")):
+                if not path.is_file():
+                    continue
+                stat = path.stat()
+                if stat.st_mtime > cutoff_ts:
+                    continue
+                if not _matches_scope(str(path), path.name):
+                    continue
+                pruned_names.append(path.name)
+                freed_bytes += int(stat.st_size)
+                if not dry_run:
+                    path.unlink()
+        return {
+            "backend": "local",
+            "dry_run": dry_run,
+            "max_age_days": safe_days,
+            "pruned_count": len(pruned_names),
+            "freed_bytes": freed_bytes,
+            "pruned_archives": pruned_names,
+        }
+
     def _resolve_workspace_key(self, workspace_id: str, relative_key: str) -> Tuple[str, str, Path]:
         """Validate workspace_id and relative_key, enforcing strict workspaces/{workspace_id}/... confinement."""
         ws = (workspace_id or "").strip()

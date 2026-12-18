@@ -1994,6 +1994,37 @@ async def cancel_job(task_id: str, http_request: Request):
     return {"success": True, "task_id": task_id, "status": "CANCELLED", "job": updated}
 
 
+class ReapStaleJobsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    older_than_seconds: int = Field(default=1800, ge=60, le=604800)
+    dry_run: bool = Field(default=False)
+
+
+@app.post("/api/jobs/reap-stale")
+async def reap_stale_jobs_route(body: ReapStaleJobsRequest, http_request: Request):
+    """Reap stale non-terminal jobs in the current workspace (admin RBAC + audit ledger)."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    summary = job_repository.reap_stale_jobs(
+        older_than_seconds=body.older_than_seconds,
+        workspace_id=ws_id,
+        dry_run=body.dry_run,
+    )
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="simulation.reap_stale",
+        resource=f"workspace:{ws_id}",
+        status="allowed",
+        detail={"dry_run": body.dry_run, "older_than_seconds": body.older_than_seconds, "reaped_count": summary["reaped_count"]},
+        ip_address=client_ip,
+    )
+    return {"success": True, **summary}
+
+
 class JobResumeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -3402,6 +3433,60 @@ def get_enterprise_storage_status(http_request: Request):
         "storage": object_storage.status(),
         "archives": scoped_archives,
     }
+
+
+class PruneStorageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_age_days: int = Field(default=30, ge=1, le=3650)
+    dry_run: bool = Field(default=False)
+
+
+@app.post("/api/enterprise/storage/prune")
+def prune_workspace_object_storage(body: PruneStorageRequest, http_request: Request):
+    """Prune archived case ZIPs older than max_age_days strictly within the caller workspace (admin RBAC)."""
+    actor = security_service.resolve_actor(http_request.headers.get("authorization"), require_role="admin")
+    ws_id = _actor_workspace(actor)
+    client_ip = http_request.client.host if http_request.client else "local"
+    try:
+        ws_jobs = job_repository.list(workspace_id=ws_id, limit=500)
+    except TypeError:
+        ws_jobs = [
+            j
+            for j in job_repository.list()
+            if str(j.get("workspace_id") or (j.get("input") or {}).get("workspace_id") or "ws-default") == ws_id
+        ]
+    allowed_prefixes = [f"{j.get('task_id')}_" for j in ws_jobs if j.get("task_id")]
+    try:
+        summary = object_storage.prune_old_archives(
+            max_age_days=body.max_age_days,
+            dry_run=body.dry_run,
+            allowed_prefixes=allowed_prefixes,
+            workspace_id=ws_id,
+        )
+    except ObjectStorageError as exc:
+        code = getattr(exc, "status_code", 502)
+        detail = getattr(exc, "detail", str(exc))
+        raise HTTPException(
+            status_code=code,
+            detail={"success": False, "code": "STORAGE_PRUNE_FAILED", "error": detail},
+        ) from exc
+    security_service.record_audit(
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        workspace_id=ws_id,
+        action="storage.prune_archives",
+        resource=f"workspace:{ws_id}",
+        status="allowed",
+        detail={
+            "dry_run": body.dry_run,
+            "max_age_days": body.max_age_days,
+            "pruned_count": summary["pruned_count"],
+            "freed_bytes": summary["freed_bytes"],
+        },
+        ip_address=client_ip,
+    )
+    return {"success": True, **summary}
 
 
 @app.post("/api/enterprise/storage/archive/{task_id}")

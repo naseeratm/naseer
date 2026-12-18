@@ -1,11 +1,13 @@
 # ==============================================================================
-# NASEER Universal CAE Studio — Multi-Worker Cloud HPC Cluster Compose
+# NASEER Universal CAE Studio — 3-Pool Isolated Cloud HPC Cluster Compose
 # ==============================================================================
 # Usage (Workstation or Dedicated Ubuntu Cloud Server):
-#   1. Scale to 4 parallel Celery worker containers (e.g., 4 workers x 4 MPI cores = 16 cores):
-#      NASEER_MPI_CORES_PER_WORKER=4 docker compose -f docker-compose.cluster.yml up -d --build --scale worker=4
+#   1. Scale all 3 isolated Celery worker pools (Fast / Standard / Heavy):
+#      NASEER_FAST_MPI_CORES=2 NASEER_MPI_CORES_PER_WORKER=4 NASEER_HEAVY_MPI_CORES=4 \
+#      docker compose -f docker-compose.cluster.yml up -d --build \
+#        --scale worker-fast=1 --scale worker=2 --scale worker-heavy=1
 #
-#   2. Check live cluster telemetry:
+#   2. Check live cluster & queue telemetry:
 #      curl -s http://127.0.0.1:8000/api/cluster/status | python3 -m json.tool
 # ==============================================================================
 
@@ -49,6 +51,10 @@ services:
       - --concurrency=${NASEER_CELERY_CONCURRENCY:-1}
       - --prefetch-multiplier=1
       - -Ofair
+      - -Q
+      - queue_standard,celery
+      - -n
+      - standard@%h
     environment:
       CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
       CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
@@ -59,6 +65,8 @@ services:
       OMP_NUM_THREADS: ${NASEER_MPI_CORES_PER_WORKER:-4}
       OPENBLAS_NUM_THREADS: "1"
       CCX_NPROC_STIFFNESS: ${NASEER_MPI_CORES_PER_WORKER:-4}
+      NASEER_SOLVER_MAX_FILE_BYTES: ${NASEER_SOLVER_MAX_FILE_BYTES:-1073741824}
+      NASEER_SOLVER_MAX_CPU_SECONDS: ${NASEER_SOLVER_MAX_CPU_SECONDS:-1800}
       OMPI_ALLOW_RUN_AS_ROOT: "1"
       OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: "1"
     depends_on:
@@ -66,12 +74,100 @@ services:
         condition: service_healthy
     volumes:
       - ${NASEER_SHARED_STORAGE:-./cae-workspace}:/app/jobs
-    shm_size: ${NASEER_WORKER_SHM_SIZE:-1g}
-    mem_limit: ${NASEER_WORKER_MEM_LIMIT:-4g}
-    cpus: ${NASEER_MPI_CORES_PER_WORKER:-4}
+    shm_size: ${NASEER_WORKER_SHM_SIZE:-2g}
+    mem_limit: ${NASEER_WORKER_MEM_LIMIT:-6g}
+    cpus: ${NASEER_WORKER_CPUS:-4.0}
     pids_limit: 512
     deploy:
-      replicas: ${NASEER_WORKER_REPLICAS:-2}
+      replicas: ${NASEER_WORKER_REPLICAS:-1}
+    restart: unless-stopped
+
+  worker-fast:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    command:
+      - /opt/venv/bin/celery
+      - -A
+      - universal_dispatcher.celery_app
+      - worker
+      - --loglevel=INFO
+      - --concurrency=${NASEER_FAST_CONCURRENCY:-2}
+      - --prefetch-multiplier=1
+      - -Ofair
+      - -Q
+      - queue_fast
+      - -n
+      - fast@%h
+    environment:
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
+      CAE_SQLITE_PATH: /app/jobs/cae.db
+      NASEER_JOB_DIR: /app/jobs
+      OPENFOAM_CASE_ROOT: /app/jobs
+      NASEER_MPI_CORES_PER_WORKER: ${NASEER_FAST_MPI_CORES:-1}
+      OMP_NUM_THREADS: ${NASEER_FAST_OMP_THREADS:-1}
+      OPENBLAS_NUM_THREADS: "1"
+      CCX_NPROC_STIFFNESS: ${NASEER_FAST_MPI_CORES:-1}
+      NASEER_SOLVER_MAX_FILE_BYTES: ${NASEER_SOLVER_MAX_FILE_BYTES:-1073741824}
+      NASEER_SOLVER_MAX_CPU_SECONDS: ${NASEER_SOLVER_MAX_CPU_SECONDS:-1800}
+      OMPI_ALLOW_RUN_AS_ROOT: "1"
+      OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: "1"
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - ${NASEER_SHARED_STORAGE:-./cae-workspace}:/app/jobs
+    shm_size: ${NASEER_FAST_WORKER_SHM_SIZE:-1g}
+    mem_limit: ${NASEER_FAST_WORKER_MEM_LIMIT:-2g}
+    cpus: ${NASEER_FAST_WORKER_CPUS:-2.0}
+    pids_limit: 256
+    deploy:
+      replicas: ${NASEER_FAST_WORKER_REPLICAS:-1}
+    restart: unless-stopped
+
+  worker-heavy:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    command:
+      - /opt/venv/bin/celery
+      - -A
+      - universal_dispatcher.celery_app
+      - worker
+      - --loglevel=INFO
+      - --concurrency=${NASEER_HEAVY_CONCURRENCY:-1}
+      - --prefetch-multiplier=1
+      - -Ofair
+      - -Q
+      - queue_heavy
+      - -n
+      - heavy@%h
+    environment:
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
+      CAE_SQLITE_PATH: /app/jobs/cae.db
+      NASEER_JOB_DIR: /app/jobs
+      OPENFOAM_CASE_ROOT: /app/jobs
+      NASEER_MPI_CORES_PER_WORKER: ${NASEER_HEAVY_MPI_CORES:-4}
+      OMP_NUM_THREADS: ${NASEER_HEAVY_MPI_CORES:-4}
+      OPENBLAS_NUM_THREADS: "1"
+      CCX_NPROC_STIFFNESS: ${NASEER_HEAVY_MPI_CORES:-4}
+      NASEER_SOLVER_MAX_FILE_BYTES: ${NASEER_SOLVER_MAX_FILE_BYTES:-1073741824}
+      NASEER_SOLVER_MAX_CPU_SECONDS: ${NASEER_HEAVY_MAX_CPU_SECONDS:-7200}
+      OMPI_ALLOW_RUN_AS_ROOT: "1"
+      OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: "1"
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - ${NASEER_SHARED_STORAGE:-./cae-workspace}:/app/jobs
+    shm_size: ${NASEER_HEAVY_WORKER_SHM_SIZE:-4g}
+    mem_limit: ${NASEER_HEAVY_WORKER_MEM_LIMIT:-12g}
+    cpus: ${NASEER_HEAVY_WORKER_CPUS:-4.0}
+    pids_limit: 1024
+    deploy:
+      replicas: ${NASEER_HEAVY_WORKER_REPLICAS:-1}
     restart: unless-stopped
 
   redis:

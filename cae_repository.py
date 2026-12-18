@@ -395,6 +395,94 @@ class JobRepository:
             ).fetchall()
             return [self._serialize_row(r) for r in rows]
 
+    def reap_stale_jobs(
+        self,
+        *,
+        older_than_seconds: int = 1800,
+        workspace_id: str | None = None,
+        dry_run: bool = False,
+        reason: str = "Reaped stale non-terminal job (exceeded inactivity threshold).",
+    ) -> dict[str, Any]:
+        max_age = max(60, int(older_than_seconds))
+        cutoff = utcnow().timestamp() - max_age
+        reaped_ids: list[str] = []
+
+        def _is_stale(ts: Any) -> bool:
+            if ts is None:
+                return False
+            dt: datetime | None = None
+            if isinstance(ts, str):
+                s = ts.strip()
+                if not s:
+                    return False
+                try:
+                    dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+                except ValueError:
+                    return False
+            elif isinstance(ts, datetime):
+                dt = ts
+            elif hasattr(ts, "timestamp"):
+                return float(ts.timestamp()) <= cutoff
+            if dt is None:
+                return False
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp() <= cutoff
+
+        if self._use_sqlalchemy:
+            with Session(self.engine) as session:
+                stmt = select(Job).where(Job.status.notin_(tuple(_TERMINAL_JOB_STATES)))
+                if workspace_id:
+                    stmt = stmt.where(Job.workspace_id == workspace_id)
+                candidates = list(session.scalars(stmt))
+                now = utcnow()
+                for job in candidates:
+                    ts = job.updated_at or job.created_at
+                    if _is_stale(ts):
+                        reaped_ids.append(job.id)
+                        if not dry_run:
+                            job.status = "FAILED"
+                            job.error = reason
+                            job.updated_at = now
+                            job.completed_at = job.completed_at or now
+                if not dry_run and reaped_ids:
+                    session.commit()
+            return {
+                "dry_run": dry_run,
+                "older_than_seconds": max_age,
+                "reaped_count": len(reaped_ids),
+                "task_ids": reaped_ids,
+            }
+
+        sql = "SELECT id, updated_at, created_at, workspace_id FROM cae_jobs WHERE status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')"
+        params: list[Any] = []
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(workspace_id)
+        with self._sqlite_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            now_iso = utcnow().isoformat()
+            for r in rows:
+                if _is_stale(r["updated_at"] or r["created_at"]):
+                    reaped_ids.append(str(r["id"]))
+                    if not dry_run:
+                        conn.execute(
+                            """
+                            UPDATE cae_jobs
+                            SET status = 'FAILED', error = ?, updated_at = ?, completed_at = COALESCE(completed_at, ?)
+                            WHERE id = ? AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
+                            """,
+                            (reason, now_iso, now_iso, r["id"]),
+                        )
+            if not dry_run and reaped_ids:
+                conn.commit()
+        return {
+            "dry_run": dry_run,
+            "older_than_seconds": max_age,
+            "reaped_count": len(reaped_ids),
+            "task_ids": reaped_ids,
+        }
+
     def _serialize(self, job: Any) -> dict[str, Any]:
         return {
             "task_id": job.id,
