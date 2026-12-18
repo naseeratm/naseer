@@ -12,6 +12,7 @@ import {
 import { JobStatus } from '../types/studio';
 import { withEnterpriseAuthHeaders } from '../utils/enterpriseAuth';
 import { STUDIO_I18N, StudioLocale } from '../utils/i18n';
+import type { QueueDepthTelemetry } from '../utils/preflightApi';
 
 export interface LiveJobTelemetry {
   hostname?: string | null;
@@ -47,6 +48,7 @@ interface LiveTelemetryApiResponse {
     status_message?: string | null;
     physics_type?: string | null;
   } | null;
+  queues?: QueueDepthTelemetry | null;
 }
 
 export interface ViewportHealthDashboardProps {
@@ -330,6 +332,43 @@ export const ViewportHealthDashboard: React.FC<ViewportHealthDashboardProps> = (
                   </div>
                 )}
               </div>
+
+              {/* Tiered Celery Queue Telemetry (Phase 2: Fast / Standard / Heavy) */}
+              {polledData?.queues && (
+                <div className="rounded-lg border border-slate-800/90 bg-slate-900/70 px-2 py-1.5 font-mono text-[9.5px] space-y-1">
+                  <div className="flex items-center justify-between text-slate-400">
+                    <span>{locale === 'ar' ? 'طوابير الحوسبة (Redis)' : 'Compute Queues (Redis)'}</span>
+                    <span className="text-slate-300 tabular-nums">
+                      {polledData.queues.total_queued} {locale === 'ar' ? 'منتظر' : 'queued'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {([
+                      ['queue_fast', locale === 'ar' ? 'سريع' : 'Fast'],
+                      ['queue_standard', locale === 'ar' ? 'قياسي' : 'Std'],
+                      ['queue_heavy', locale === 'ar' ? 'ثقيل' : 'Heavy'],
+                    ] as const).map(([qKey, label]) => {
+                      const depth = Number(polledData.queues?.depths?.[qKey] ?? 0);
+                      const limit = Number(polledData.queues?.limits?.[qKey] ?? 0);
+                      const sat = Boolean(polledData.queues?.saturated?.[qKey]);
+                      const ratio = limit > 0 ? depth / limit : 0;
+                      const badgeCls = sat
+                        ? 'border-rose-500/50 bg-rose-950/50 text-rose-300'
+                        : ratio >= 0.75
+                          ? 'border-amber-500/40 bg-amber-950/40 text-amber-300'
+                          : 'border-slate-800 bg-slate-950/60 text-emerald-300';
+                      return (
+                        <div key={qKey} className={`rounded border px-1.5 py-0.5 text-center ${badgeCls}`}>
+                          <div className="text-[8.5px] text-slate-400">{label}</div>
+                          <div className="font-semibold tabular-nums">
+                            {depth}/{limit || '—'}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Active Job Metadata & Wall-Clock Root */}
               <div className="rounded-lg border border-slate-800/90 bg-slate-900/70 px-2 py-1.5 font-mono text-[9.5px] text-slate-400 space-y-0.5">

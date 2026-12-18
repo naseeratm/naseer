@@ -21,6 +21,7 @@ import { withEnterpriseAuthHeaders } from '../utils/enterpriseAuth';
 import { readJsonSafe, streamJobUntilDone } from '../utils/jobStream';
 import { normalizeSolverResponse } from '../utils/normalizedSolverResults';
 import { extractApiError, readJson, toRealTemperatureMatrix } from '../utils/apiError';
+import { formatPreflightOrBackpressureError, requestPreflightEstimate } from '../utils/preflightApi';
 import type { UploadedCadAsset } from './useCadPreparation';
 
 export interface SimulationResults {
@@ -263,6 +264,16 @@ export function useSolverExecution(options: UseSolverExecutionOptions): UseSolve
     ];
     setSolverLogs(latestLogs);
 
+    const pfEstimate = await requestPreflightEstimate(requestBody as unknown as Record<string, unknown>, 'simulation');
+    assertActive();
+    if (pfEstimate) {
+      latestLogs = [
+        ...latestLogs,
+        `[${new Date().toISOString()}] Pre-Flight Gatekeeper: ~${pfEstimate.estimated_cells.toLocaleString()} cells · ${pfEstimate.estimated_ram_mb} MB RAM · target=${pfEstimate.queue} (${pfEstimate.recommended_cores}c)`,
+      ];
+      setSolverLogs(latestLogs);
+    }
+
     const submitResponse = await fetch('/api/run-simulation', {
       method: 'POST',
       headers: withEnterpriseAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -271,8 +282,9 @@ export function useSolverExecution(options: UseSolverExecutionOptions): UseSolve
     const submitPayload = await readJson(submitResponse);
     assertActive();
     if (!submitResponse.ok || submitPayload?.success === false) {
+      const pfErr = formatPreflightOrBackpressureError(submitPayload, submitResponse.status, submitResponse.headers.get('retry-after'));
       throw new Error(
-        extractApiError(submitPayload, `Simulation request failed (${submitResponse.status})`),
+        pfErr ?? extractApiError(submitPayload, `Simulation request failed (${submitResponse.status})`),
       );
     }
 
@@ -1048,7 +1060,8 @@ export function useSolverExecution(options: UseSolverExecutionOptions): UseSolve
           });
           const data = await readJson(response);
           if (!response.ok || data?.success === false) {
-            throw new Error(extractApiError(data, `Solver error (${response.status})`));
+            const pfErr = formatPreflightOrBackpressureError(data, response.status, response.headers.get('retry-after'));
+            throw new Error(pfErr ?? extractApiError(data, `Solver error (${response.status})`));
           }
 
           let raw: any = data?.result ?? data?.data ?? data;
