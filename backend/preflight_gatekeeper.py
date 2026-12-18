@@ -420,3 +420,78 @@ def enforce_preflight(
             report=report,
         )
     return report
+
+
+class QueueBackpressureError(RuntimeError):
+    """Raised when a target Celery queue reaches its configured saturation depth."""
+
+    def __init__(self, *, queue: str, depth: int, max_depth: int, retry_after_seconds: int = 30) -> None:
+        self.code = "QUEUE_SATURATED"
+        self.status_code = 503
+        self.queue = str(queue)
+        self.depth = int(depth)
+        self.max_depth = int(max_depth)
+        self.retry_after_seconds = max(5, int(retry_after_seconds))
+        self.message = (
+            f"Target compute queue '{self.queue}' is saturated ({self.depth}/{self.max_depth} queued jobs). "
+            f"Retry after {self.retry_after_seconds}s."
+        )
+        super().__init__(self.message)
+
+    def to_response_body(self) -> Dict[str, Any]:
+        return {
+            "success": False,
+            "code": self.code,
+            "error": self.message,
+            "queue": self.queue,
+            "depth": self.depth,
+            "max_depth": self.max_depth,
+            "retry_after_seconds": self.retry_after_seconds,
+        }
+
+
+def get_queue_depth_limits() -> Dict[str, int]:
+    return {
+        QUEUE_FAST: _env_int("NASEER_MAX_FAST_QUEUE_DEPTH", 200, minimum=1),
+        QUEUE_STANDARD: _env_int("NASEER_MAX_STANDARD_QUEUE_DEPTH", 64, minimum=1),
+        QUEUE_HEAVY: _env_int("NASEER_MAX_HEAVY_QUEUE_DEPTH", 16, minimum=1),
+    }
+
+
+def read_redis_queue_depths(redis_client: Optional[Any]) -> Dict[str, Any]:
+    limits = get_queue_depth_limits()
+    depths: Dict[str, int] = {q: 0 for q in VALID_QUEUES}
+    available = False
+    if redis_client is not None and hasattr(redis_client, "llen"):
+        try:
+            for q in VALID_QUEUES:
+                depths[q] = max(0, int(redis_client.llen(q) or 0))
+            available = True
+        except Exception:
+            available = False
+            depths = {q: 0 for q in VALID_QUEUES}
+    saturated = {q: bool(available and depths[q] >= limits[q]) for q in VALID_QUEUES}
+    return {
+        "available": available,
+        "depths": depths,
+        "limits": limits,
+        "saturated": saturated,
+        "total_queued": sum(depths.values()),
+    }
+
+
+def enforce_queue_backpressure(queue: str, redis_client: Optional[Any], *, incoming_count: int = 1) -> Dict[str, Any]:
+    limits = get_queue_depth_limits()
+    max_depth = limits.get(queue, limits[QUEUE_STANDARD])
+    enforced = os.getenv("NASEER_BACKPRESSURE_ENFORCE", "1").strip().lower() not in {"0", "false", "no", "off"}
+    if not enforced or redis_client is None or not hasattr(redis_client, "llen"):
+        return {"enforced": False, "queue": queue, "depth": 0, "max_depth": max_depth}
+    try:
+        depth = max(0, int(redis_client.llen(queue) or 0))
+    except Exception:
+        return {"enforced": False, "queue": queue, "depth": 0, "max_depth": max_depth}
+    inc = max(1, int(incoming_count))
+    if depth >= max_depth or (inc > 1 and depth + inc > max_depth):
+        retry_after = _env_int("NASEER_BACKPRESSURE_RETRY_AFTER_SEC", 30, minimum=5)
+        raise QueueBackpressureError(queue=queue, depth=depth, max_depth=max_depth, retry_after_seconds=retry_after)
+    return {"enforced": True, "queue": queue, "depth": depth, "max_depth": max_depth}

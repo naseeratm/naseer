@@ -122,6 +122,9 @@ from backend.preflight_gatekeeper import (
     PreflightRejectionError,
     enforce_preflight,
     evaluate_preflight,
+    QueueBackpressureError,
+    enforce_queue_backpressure,
+    read_redis_queue_depths,
     resolve_static_task_queue,
 )
 
@@ -738,6 +741,36 @@ async def preflight_rejection_exception_handler(request: Request, exc: Preflight
     return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
 
 
+@app.exception_handler(QueueBackpressureError)
+async def queue_backpressure_exception_handler(request: Request, exc: QueueBackpressureError):
+    return JSONResponse(status_code=exc.status_code, content=exc.to_response_body(), headers={"Retry-After": str(exc.retry_after_seconds)})
+
+
+_BACKPRESSURE_REDIS_SKIP_UNTIL: float = 0.0
+
+
+def _check_queue_backpressure(queue: str, *, incoming_count: int = 1) -> Dict[str, Any]:
+    global _BACKPRESSURE_REDIS_SKIP_UNTIL
+    import time as _bp_t
+    client = _get_redis_client()
+    if client is None:
+        return {"enforced": False, "queue": queue, "depth": 0}
+    is_real = redis_lib is not None and isinstance(client, redis_lib.Redis)
+    now = _bp_t.monotonic()
+    if is_real and now < _BACKPRESSURE_REDIS_SKIP_UNTIL:
+        try: client.close()
+        except Exception: pass
+        return {"enforced": False, "queue": queue, "depth": 0}
+    try:
+        res = enforce_queue_backpressure(queue, client, incoming_count=incoming_count)
+        if is_real and not res.get("enforced") and os.getenv("NASEER_BACKPRESSURE_ENFORCE", "1").strip().lower() not in {"0", "false", "no", "off"}:
+            _BACKPRESSURE_REDIS_SKIP_UNTIL = now + 5.0
+        return res
+    finally:
+        try: client.close()
+        except Exception: pass
+
+
 def _dispatch_celery_task(task_name: str, *, args=None, kwargs=None, task_id=None, queue=None):
     target_queue = queue or resolve_static_task_queue(task_name)
     sk = {}
@@ -827,6 +860,7 @@ def _inspect_celery_cluster() -> Dict[str, Any]:
     total_cluster_cores = 0
     worker_solvers = local_solvers
     heartbeat_solvers_list: List[Dict[str, Any]] = []
+    queue_telemetry = read_redis_queue_depths(None)
 
     # 1. Fast non-blocking path: read naseer:worker:heartbeat:* keys directly from Redis
     client = _get_redis_client()
@@ -834,6 +868,7 @@ def _inspect_celery_cluster() -> Dict[str, Any]:
         try:
             client.ping()
             redis_ok = True
+            queue_telemetry = read_redis_queue_depths(client)
             pattern = f"{WORKER_HEARTBEAT_PREFIX}*"
             raw_keys = list(client.scan_iter(match=pattern)) if hasattr(client, "scan_iter") else list(client.keys(pattern))
             raw_keys = sorted(str(k) for k in raw_keys)
@@ -944,6 +979,7 @@ def _inspect_celery_cluster() -> Dict[str, Any]:
         "mpi_cores_per_worker": mpi_cores_per_worker,
         "active_tasks_count": active_tasks_count,
         "queued_tasks_count": queued_tasks_count,
+        "queues": queue_telemetry,
         "solvers": worker_solvers,
         "adjoint_optimisation_ready": bool(
             worker_solvers.get("adjoint_optimisation_ready")
@@ -1136,6 +1172,14 @@ async def prometheus_metrics(http_request: Request):
     job_counts: Dict[str, int] = counts["job_counts"]
     for st_name in sorted(set(["QUEUED", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"]) | set(job_counts.keys())):
         lines.append(f'naseer_jobs_total{{status="{_prom_escape(st_name)}"}} {int(job_counts.get(st_name, 0))}')
+
+    q_info = cluster.get("queues") if isinstance(cluster.get("queues"), dict) else read_redis_queue_depths(None)
+    lines.extend(["# HELP naseer_queue_depth Pending tasks per Celery queue.", "# TYPE naseer_queue_depth gauge"])
+    for q_name in (QUEUE_FAST, QUEUE_STANDARD, QUEUE_HEAVY):
+        lines.append('naseer_queue_depth{queue="' + q_name + '"} ' + str(int((q_info.get("depths") or {}).get(q_name, 0))))
+    lines.extend(["# HELP naseer_queue_limit Backpressure limit per Celery queue.", "# TYPE naseer_queue_limit gauge"])
+    for q_name in (QUEUE_FAST, QUEUE_STANDARD, QUEUE_HEAVY):
+        lines.append('naseer_queue_limit{queue="' + q_name + '"} ' + str(int((q_info.get("limits") or {}).get(q_name, 0))))
 
     lines.extend([
         "# HELP naseer_projects_total Total persisted workspace CAE projects.",
@@ -1407,6 +1451,7 @@ async def run_simulation(request: SimulationRequest, http_request: Request):
     preflight = enforce_preflight({**payload, "physics_type": physics_type}, action="simulation")
 
     if payload["execution_mode"] == "celery":
+        _check_queue_backpressure(preflight["queue"])
         task_id = str(uuid.uuid4())
         try:
             job_repository.create(task_id, {**payload, "physics_type": physics_type, "workspace_id": ws_id, "queue": preflight["queue"], "preflight": preflight})
@@ -1913,6 +1958,7 @@ def get_live_hpc_telemetry(http_request: Request):
         "total_cluster_cores": cluster.get("total_cluster_cores") if isinstance(cluster, dict) else telemetry.get("cpu_cores"),
         "telemetry": telemetry,
         "active_job": active_job_info,
+        "queues": cluster.get("queues") if isinstance(cluster, dict) else read_redis_queue_depths(None),
     }
 
 
@@ -2898,6 +2944,7 @@ async def generate_mesh_endpoint(request: MeshGenerateRequest, http_request: Req
     saas_store.check_compute_allowance(ws_id)
     preflight = enforce_preflight(payload, action="mesh_generate")
     if request.execution_mode == ExecutionMode.CELERY:
+        _check_queue_backpressure(preflight["queue"])
         task_id = str(uuid.uuid4())
         try:
             job_repository.create(task_id, {"action": "mesh_generate", "workspace_id": ws_id, "queue": preflight["queue"], "preflight": preflight, **payload})
@@ -2926,6 +2973,7 @@ async def run_parametric_sweep(request: ParametricSweepRequest, http_request: Re
     values = base.pop("values", [])
     physics_type = classify_physics(base)
     sweep_pf = enforce_preflight({**base, "physics_type": physics_type, "values": values}, action="parametric_sweep")
+    _check_queue_backpressure(sweep_pf["queue"], incoming_count=max(1, len(values)))
     security_service.record_audit(
         actor_email=actor["email"],
         actor_role=actor["role"],
@@ -3002,6 +3050,7 @@ def mesh_independence_study(request: MeshStudyRequest, http_request: Request):
     key_result = payload.pop("key_result", None)
     physics_type = classify_physics(payload)
     study_pf = enforce_preflight({**payload, "physics_type": physics_type}, action="mesh_study")
+    _check_queue_backpressure(study_pf["queue"])
 
     try:
         resolve_key_result(physics_type, key_result)
@@ -3102,6 +3151,7 @@ def run_vv_benchmarks_endpoint(request: VVRunRequest, http_request: Request):
     )
     ws_id = _actor_workspace(actor)
     saas_store.check_compute_allowance(ws_id)
+    _check_queue_backpressure(QUEUE_HEAVY)
     client_ip = http_request.client.host if http_request.client else "local"
     bid = (request.benchmark_id or "all").strip()
     if bid.lower() == "all":

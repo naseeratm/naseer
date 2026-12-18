@@ -199,5 +199,65 @@ class TestPhase2HeavyLoadQueues(unittest.TestCase):
         self.assertIn("queue_fast,queue_standard,queue_heavy,celery", dw)
 
 
+    def test_05_queue_depth_telemetry_and_backpressure_503(self) -> None:
+        from backend.preflight_gatekeeper import QueueBackpressureError, enforce_queue_backpressure, read_redis_queue_depths
+
+        class _FakeRedis:
+            def __init__(self, lengths): self._lengths = dict(lengths)
+            def ping(self): return True
+            def scan_iter(self, match="*"): return iter(())
+            def llen(self, name): return int(self._lengths.get(name, 0))
+            def close(self): pass
+
+        fake_r = _FakeRedis({QUEUE_FAST: 2, QUEUE_STANDARD: 5, QUEUE_HEAVY: 16})
+        snap = read_redis_queue_depths(fake_r)
+        self.assertTrue(snap["available"])
+        self.assertEqual(snap["depths"][QUEUE_HEAVY], 16)
+        self.assertTrue(snap["saturated"][QUEUE_HEAVY])
+        self.assertFalse(snap["saturated"][QUEUE_FAST])
+        self.assertEqual(snap["total_queued"], 23)
+
+        with self.assertRaises(QueueBackpressureError) as bp_exc:
+            enforce_queue_backpressure(QUEUE_HEAVY, fake_r)
+        self.assertEqual(bp_exc.exception.status_code, 503)
+
+        if not (HAS_TESTCLIENT and main_app_module is not None):
+            self.skipTest("FastAPI TestClient not available")
+
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.ExitStack() as es:
+            repo = JobRepository(f"sqlite:///{(Path(tmpdir) / 'bp.db').as_posix()}")
+            es.callback(repo.engine.dispose)
+            sec = EnterpriseSecurityService(repo.engine)
+            saas = EnterpriseSaaSStore(repo.engine)
+            _, tok = sec.bootstrap_admin(email="admin@bp.io", full_name="BP Admin", password="StrongPass!BP99", workspace_name="BPWS")
+            mock_celery = MagicMock()
+            headers = {"Authorization": f"Bearer {tok}"}
+
+            with (
+                patch.object(main_app_module, "job_repository", repo),
+                patch.object(main_app_module, "security_service", sec),
+                patch.object(main_app_module, "saas_store", saas),
+                patch.object(main_app_module, "celery_app", mock_celery),
+                patch.object(main_app_module, "_get_redis_client", return_value=fake_r),
+                patch.dict(os.environ, {"NASEER_RATE_LIMIT_ENABLED": "0", "NASEER_AUTH_MODE": "enforced"}),
+            ):
+                client = TestClient(main_app_module.app)
+                self.assertEqual(client.get("/api/health").json()["queues"]["depths"][QUEUE_HEAVY], 16)
+                self.assertEqual(client.get("/api/telemetry/live", headers=headers).json()["queues"]["total_queued"], 23)
+                r_met = client.get("/api/metrics", headers=headers)
+                self.assertIn('naseer_queue_depth{queue="queue_heavy"} 16', r_met.text)
+                self.assertIn('naseer_queue_limit{queue="queue_heavy"} 16', r_met.text)
+
+                r_sat = client.post("/api/run-simulation", json={"simulation_type": "FSI_2Way", "execution_mode": "celery", "mesh_size": 0.02, "fluid_density": 998.0, "dynamic_viscosity": 0.001}, headers=headers)
+                self.assertEqual(r_sat.status_code, 503, r_sat.text)
+                self.assertEqual(r_sat.json().get("code"), "QUEUE_SATURATED")
+                self.assertIn("retry-after", {k.lower() for k in r_sat.headers.keys()})
+                mock_celery.send_task.assert_not_called()
+                self.assertEqual(len(repo.list()), 0)
+
+                r_fast = client.post("/api/run-simulation", json={"simulation_type": "Thermal_Steady", "execution_mode": "celery", "mesh_size": 0.05}, headers=headers)
+                self.assertEqual(r_fast.status_code, 202, r_fast.text)
+                self.assertEqual(mock_celery.send_task.call_args.kwargs.get("queue"), QUEUE_FAST)
+
 if __name__ == "__main__":
     unittest.main()
