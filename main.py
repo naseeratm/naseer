@@ -115,6 +115,16 @@ optimization_service = DesignOptimizationService(
 # Fail-fast production configuration safety guard (only active when NASEER_ENV=production)
 validate_production_config()
 
+from backend.preflight_gatekeeper import (
+    QUEUE_FAST,
+    QUEUE_HEAVY,
+    QUEUE_STANDARD,
+    PreflightRejectionError,
+    enforce_preflight,
+    evaluate_preflight,
+    resolve_static_task_queue,
+)
+
 app = FastAPI(title="NASEER Universal CAE Engine API")
 
 
@@ -721,6 +731,24 @@ async def adjoint_solver_error_handler(request: Request, exc: AdjointSolverError
         status_code=exc.status_code,
         content={"success": False, "code": exc.code, "error": exc.detail},
     )
+
+
+@app.exception_handler(PreflightRejectionError)
+async def preflight_rejection_exception_handler(request: Request, exc: PreflightRejectionError):
+    return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
+
+
+def _dispatch_celery_task(task_name: str, *, args=None, kwargs=None, task_id=None, queue=None):
+    target_queue = queue or resolve_static_task_queue(task_name)
+    sk = {}
+    if args is not None: sk["args"] = args
+    if kwargs is not None: sk["kwargs"] = kwargs
+    if task_id is not None: sk["task_id"] = task_id
+    try:
+        return celery_app.send_task(task_name, queue=target_queue, **sk)
+    except TypeError as exc:
+        if "queue" not in str(exc): raise
+        return celery_app.send_task(task_name, **sk)
 
 
 @app.exception_handler(DiagnosticsError)
@@ -1357,6 +1385,12 @@ async def upload_model(http_request: Request, file: UploadFile = File(...), dire
     }
 
 
+@app.post("/api/preflight-estimate")
+def preflight_estimate_endpoint(payload: Dict[str, Any], http_request: Request):
+    security_service.resolve_actor(http_request.headers.get("authorization"), require_role="viewer")
+    return {"success": True, "preflight": evaluate_preflight(payload, action=str(payload.get("action") or "simulation"))}
+
+
 @app.post("/api/run-simulation")
 async def run_simulation(request: SimulationRequest, http_request: Request):
     actor = security_service.resolve_actor(
@@ -1370,17 +1404,13 @@ async def run_simulation(request: SimulationRequest, http_request: Request):
     physics_type = classify_physics(payload)
 
     saas_store.check_compute_allowance(ws_id)
+    preflight = enforce_preflight({**payload, "physics_type": physics_type}, action="simulation")
 
     if payload["execution_mode"] == "celery":
         task_id = str(uuid.uuid4())
         try:
-            job_repository.create(task_id, {**payload, "physics_type": physics_type, "workspace_id": ws_id})
-            celery_app.send_task(
-                "universal_dispatcher.run_simulation",
-                args=[payload],
-                kwargs={},
-                task_id=task_id,
-            )
+            job_repository.create(task_id, {**payload, "physics_type": physics_type, "workspace_id": ws_id, "queue": preflight["queue"], "preflight": preflight})
+            _dispatch_celery_task("universal_dispatcher.run_simulation", args=[payload], kwargs={}, task_id=task_id, queue=preflight["queue"])
             security_service.record_audit(
                 actor_email=actor["email"],
                 actor_role=actor["role"],
@@ -1864,7 +1894,7 @@ def get_live_hpc_telemetry(http_request: Request):
 
     if telemetry is None and workers_online > 0:
         try:
-            task = celery_app.send_task("universal_dispatcher.sample_telemetry")
+            task = _dispatch_celery_task("universal_dispatcher.sample_telemetry", queue=QUEUE_FAST)
             sampled = task.get(timeout=2.5)
             if isinstance(sampled, dict):
                 telemetry = sampled
@@ -2046,12 +2076,11 @@ async def resume_job(
         "extra_end_time": req.extra_end_time,
         "extra_iterations": req.extra_iterations,
     }
+    r_pf = evaluate_preflight(resume_params, action="resume")
+    child_record_payload["queue"] = r_pf["queue"]
+    child_record_payload["preflight"] = r_pf
     job_repository.create(new_task_id, child_record_payload)
-    celery_app.send_task(
-        "universal_dispatcher.resume_simulation",
-        args=[str(case_dir), resume_params],
-        task_id=new_task_id,
-    )
+    _dispatch_celery_task("universal_dispatcher.resume_simulation", args=[str(case_dir), resume_params], task_id=new_task_id, queue=r_pf["queue"])
     return {
         "success": True,
         "task_id": new_task_id,
@@ -2204,13 +2233,10 @@ async def apply_job_diagnostic_fix(
 
     new_task_id = str(uuid.uuid4())
     try:
+        rr_pf = enforce_preflight(merged_payload, action="simulation")
+        merged_payload["queue"] = rr_pf["queue"]
         job_repository.create(new_task_id, merged_payload)
-        celery_app.send_task(
-            "universal_dispatcher.run_simulation",
-            args=[merged_payload],
-            kwargs={},
-            task_id=new_task_id,
-        )
+        _dispatch_celery_task("universal_dispatcher.run_simulation", args=[merged_payload], kwargs={}, task_id=new_task_id, queue=rr_pf["queue"])
     except Exception as exc:
         job_repository.update(new_task_id, status="FAILED", error=str(exc))
         return JSONResponse(
@@ -2327,7 +2353,7 @@ def _dispatch_volumetric_operation(
 
     # Delegate to Celery worker (where headless PyVista/VTK is installed in Dockerfile.worker)
     try:
-        task = celery_app.send_task(celery_task_name, args=task_args)
+        task = _dispatch_celery_task(celery_task_name, args=task_args, queue=QUEUE_FAST)
         worker_resp = task.get(timeout=timeout)
     except Exception as exc:
         raise HTTPException(
@@ -2703,7 +2729,7 @@ def _dispatch_cad_occ_operation(
             ) from exc
 
     try:
-        task = celery_app.send_task(celery_task_name, args=[task_payload])
+        task = _dispatch_celery_task(celery_task_name, args=[task_payload], queue=QUEUE_FAST)
         worker_resp = task.get(timeout=timeout)
     except Exception as exc:
         raise HTTPException(
@@ -2852,7 +2878,7 @@ async def cad_preview_endpoint(request: CadPreviewRequest, http_request: Request
         if has_local_gmsh:
             preview_res = await asyncio.to_thread(preview_cad_geometry, payload)
         else:
-            task = celery_app.send_task("universal_dispatcher.preview_cad", args=[payload])
+            task = _dispatch_celery_task("universal_dispatcher.preview_cad", args=[payload], queue=QUEUE_FAST)
             preview_res = await asyncio.to_thread(task.get, timeout=45.0)
         return {"success": True, **preview_res}
     except Exception as exc:
@@ -2870,12 +2896,13 @@ async def generate_mesh_endpoint(request: MeshGenerateRequest, http_request: Req
     payload = request.model_dump(mode="json")
     _validate_request_cad_paths(payload, workspace_id=ws_id)
     saas_store.check_compute_allowance(ws_id)
+    preflight = enforce_preflight(payload, action="mesh_generate")
     if request.execution_mode == ExecutionMode.CELERY:
         task_id = str(uuid.uuid4())
         try:
-            job_repository.create(task_id, {"action": "mesh_generate", "workspace_id": ws_id, **payload})
-            celery_app.send_task("universal_dispatcher.generate_mesh", args=[payload], task_id=task_id)
-            return JSONResponse(status_code=202, content={"success": True, "task_id": task_id, "status": "QUEUED"})
+            job_repository.create(task_id, {"action": "mesh_generate", "workspace_id": ws_id, "queue": preflight["queue"], "preflight": preflight, **payload})
+            _dispatch_celery_task("universal_dispatcher.generate_mesh", args=[payload], task_id=task_id, queue=preflight["queue"])
+            return JSONResponse(status_code=202, content={"success": True, "task_id": task_id, "status": "QUEUED", "queue": preflight["queue"], "preflight": preflight})
         except Exception as exc:
             job_repository.update(task_id, status="FAILED", error=str(exc))
             return JSONResponse(status_code=503, content={"success": False, "code": "BROKER_UNAVAILABLE", "error": str(exc)})
@@ -2898,6 +2925,7 @@ async def run_parametric_sweep(request: ParametricSweepRequest, http_request: Re
     param_name = base.pop("sweep_parameter", "velocity")
     values = base.pop("values", [])
     physics_type = classify_physics(base)
+    sweep_pf = enforce_preflight({**base, "physics_type": physics_type, "values": values}, action="parametric_sweep")
     security_service.record_audit(
         actor_email=actor["email"],
         actor_role=actor["role"],
@@ -2928,9 +2956,9 @@ async def run_parametric_sweep(request: ParametricSweepRequest, http_request: Re
             run_payload[param_name] = float(val)
 
         task_id = str(uuid.uuid4())
-        job_repository.create(task_id, {**run_payload, "workspace_id": ws_id, "sweep_parameter": param_name, "sweep_value": val})
-        celery_app.send_task("universal_dispatcher.run_simulation", args=[run_payload], kwargs={}, task_id=task_id)
-        runs.append({"value": float(val), "task_id": task_id, "status": "QUEUED"})
+        job_repository.create(task_id, {**run_payload, "workspace_id": ws_id, "sweep_parameter": param_name, "sweep_value": val, "queue": sweep_pf["queue"], "preflight": sweep_pf})
+        _dispatch_celery_task("universal_dispatcher.run_simulation", args=[run_payload], kwargs={}, task_id=task_id, queue=sweep_pf["queue"])
+        runs.append({"value": float(val), "task_id": task_id, "status": "QUEUED", "queue": sweep_pf["queue"]})
 
     return JSONResponse(
         status_code=status.HTTP_202_ACCEPTED,
@@ -2973,6 +3001,7 @@ def mesh_independence_study(request: MeshStudyRequest, http_request: Request):
     saas_store.check_compute_allowance(ws_id)
     key_result = payload.pop("key_result", None)
     physics_type = classify_physics(payload)
+    study_pf = enforce_preflight({**payload, "physics_type": physics_type}, action="mesh_study")
 
     try:
         resolve_key_result(physics_type, key_result)
@@ -2992,12 +3021,7 @@ def mesh_independence_study(request: MeshStudyRequest, http_request: Request):
                     **payload,
                 },
             )
-            celery_app.send_task(
-                "universal_dispatcher.run_mesh_study_task",
-                args=[payload, physics_type, key_result],
-                kwargs={},
-                task_id=task_id,
-            )
+            _dispatch_celery_task("universal_dispatcher.run_mesh_study_task", args=[payload, physics_type, key_result], kwargs={}, task_id=task_id, queue=study_pf["queue"])
             security_service.record_audit(
                 actor_email=actor["email"],
                 actor_role=actor["role"],
@@ -3107,12 +3131,7 @@ def run_vv_benchmarks_endpoint(request: VVRunRequest, http_request: Request):
                     "execution_mode": "celery",
                 },
             )
-            celery_app.send_task(
-                "universal_dispatcher.run_vv_suite_task",
-                args=[selected],
-                kwargs={},
-                task_id=task_id,
-            )
+            _dispatch_celery_task("universal_dispatcher.run_vv_suite_task", args=[selected], kwargs={}, task_id=task_id, queue=QUEUE_HEAVY)
             security_service.record_audit(
                 actor_email=actor["email"],
                 actor_role=actor["role"],
@@ -4181,12 +4200,8 @@ def verify_surrogate_point_on_solver(
     )
 
     try:
-        celery_app.send_task(
-            "universal_dispatcher.run_simulation",
-            args=[merged_payload],
-            kwargs={},
-            task_id=task_id,
-        )
+        v_pf = enforce_preflight(merged_payload, action="simulation")
+        _dispatch_celery_task("universal_dispatcher.run_simulation", args=[merged_payload], kwargs={}, task_id=task_id, queue=v_pf["queue"])
     except Exception as exc:
         job_repository.update(task_id, status="FAILED", error=str(exc))
         return JSONResponse(
@@ -4403,12 +4418,7 @@ def create_and_run_optimization_study(body: OptimizationStudyCreateRequest, http
         },
     )
     try:
-        celery_app.send_task(
-            "universal_dispatcher.run_optimization_study_task",
-            args=[ws_id, study["id"]],
-            kwargs={},
-            task_id=task_id,
-        )
+        _dispatch_celery_task("universal_dispatcher.run_optimization_study_task", args=[ws_id, study["id"]], kwargs={}, task_id=task_id, queue=QUEUE_HEAVY)
     except Exception as exc:
         optimization_service.mark_study_failed(ws_id, study["id"], str(exc))
         job_repository.update(task_id, status="FAILED", error=str(exc))
@@ -4480,12 +4490,7 @@ def run_adjoint_optimization(body: AdjointOptimizationRequest, http_request: Req
         },
     )
     try:
-        celery_app.send_task(
-            "universal_dispatcher.run_adjoint_optimization_task",
-            args=[ws_id, study["id"], cfg],
-            kwargs={},
-            task_id=task_id,
-        )
+        _dispatch_celery_task("universal_dispatcher.run_adjoint_optimization_task", args=[ws_id, study["id"], cfg], kwargs={}, task_id=task_id, queue=QUEUE_HEAVY)
     except Exception as exc:
         optimization_service.mark_study_failed(ws_id, study["id"], str(exc))
         job_repository.update(task_id, status="FAILED", error=str(exc))
@@ -4568,12 +4573,8 @@ def verify_best_optimization_trial(study_id: str, body: VerifyBestTrialRequest, 
     updated_trial = optimization_service.link_trial_verification_task(ws_id, study_id, trial["id"], task_id)
 
     try:
-        celery_app.send_task(
-            "universal_dispatcher.run_simulation",
-            args=[merged_payload],
-            kwargs={},
-            task_id=task_id,
-        )
+        v_pf = enforce_preflight(merged_payload, action="simulation")
+        _dispatch_celery_task("universal_dispatcher.run_simulation", args=[merged_payload], kwargs={}, task_id=task_id, queue=v_pf["queue"])
     except Exception as exc:
         job_repository.update(task_id, status="FAILED", error=str(exc))
         return JSONResponse(

@@ -49,7 +49,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.worker
-    command: ["/opt/venv/bin/celery", "-A", "universal_dispatcher.celery_app", "worker", "--loglevel=INFO", "--concurrency=1"]
+    command: ["/opt/venv/bin/celery", "-A", "universal_dispatcher.celery_app", "worker", "--loglevel=INFO", "--concurrency=1", "-Q", "queue_fast,queue_standard,queue_heavy,celery"]
     environment:
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/0

@@ -102,4 +102,4 @@ RUN (apt-get purge -y --auto-remove sudo || rm -f /usr/bin/sudo) && \
 USER naseer:naseer
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint-worker.sh"]
-CMD ["/opt/venv/bin/celery", "-A", "universal_dispatcher.celery_app", "worker", "--loglevel=INFO", "--concurrency=1"]
+CMD ["/opt/venv/bin/celery", "-A", "universal_dispatcher.celery_app", "worker", "--loglevel=INFO", "--concurrency=1", "-Q", "queue_fast,queue_standard,queue_heavy,celery"]

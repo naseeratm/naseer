@@ -98,6 +98,11 @@ class MeshQualityGateError(RuntimeError):
         self.mesh_quality: Dict[str, Any] = dict(mesh_quality or {})
 
 
+from backend.preflight_gatekeeper import (
+    QUEUE_STANDARD as _DEFAULT_CELERY_QUEUE,
+    build_celery_task_routes as _build_celery_task_routes,
+)
+
 REDIS_URL = os.getenv("CELERY_BROKER_URL", "redis://redis:6379/0")
 celery_app = Celery(
     "universal_cae",
@@ -120,6 +125,9 @@ celery_app.conf.update(
     task_default_retry_delay=int(os.getenv("CAE_TASK_RETRY_DELAY_SECONDS", "30")),
     worker_max_memory_per_child=int(os.getenv("CAE_WORKER_MAX_MEMORY_KB", str(2 * 1024 * 1024))),
     worker_max_tasks_per_child=int(os.getenv("CAE_WORKER_MAX_TASKS_PER_CHILD", "50")),
+    task_default_queue=_DEFAULT_CELERY_QUEUE,
+    task_routes=_build_celery_task_routes(),
+    task_create_missing_queues=True,
 )
 
 

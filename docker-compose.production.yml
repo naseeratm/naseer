@@ -221,6 +221,7 @@ services:
       dockerfile: Dockerfile.worker
       args:
         INSTALL_PRECICE: ${INSTALL_PRECICE:-1}
+    command: ["/opt/venv/bin/celery", "-A", "universal_dispatcher.celery_app", "worker", "--loglevel=INFO", "--concurrency=1", "-Q", "queue_standard,celery", "-n", "standard@%h"]
     restart: unless-stopped
     environment:
       NASEER_ENV: production
@@ -268,7 +269,127 @@ services:
       core: 0
       fsize: 2147483648
     healthcheck:
-      test: ["CMD-SHELL", "celery -A universal_dispatcher.celery_app inspect ping -d celery@$$HOSTNAME --timeout 5 || exit 1"]
+      test: ["CMD-SHELL", "celery -A universal_dispatcher.celery_app inspect ping -d standard@$$HOSTNAME --timeout 5 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+
+  worker-fast:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+      args:
+        INSTALL_PRECICE: ${INSTALL_PRECICE:-1}
+    command: ["/opt/venv/bin/celery", "-A", "universal_dispatcher.celery_app", "worker", "--loglevel=INFO", "--concurrency=2", "-Q", "queue_fast", "-n", "fast@%h"]
+    restart: unless-stopped
+    environment:
+      NASEER_ENV: production
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD}@redis:6379/0
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      CAE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-naseer}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-naseer_cae}
+      CAE_WORK_DIR: /shared_jobs
+      NASEER_JOB_DIR: /shared_jobs
+      OPENFOAM_CASE_ROOT: /shared_jobs
+      NASEER_S3_ENDPOINT: http://minio:9000
+      NASEER_S3_BUCKET: ${NASEER_S3_BUCKET:-naseer-cae-archives}
+      NASEER_S3_ACCESS_KEY: ${MINIO_ROOT_USER}
+      NASEER_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      OMP_NUM_THREADS: ${NASEER_FAST_OMP_THREADS:-1}
+      OPENBLAS_NUM_THREADS: ${OPENBLAS_NUM_THREADS:-1}
+      NASEER_MPI_CORES_PER_WORKER: ${NASEER_FAST_MPI_CORES:-1}
+      NASEER_SOLVER_MAX_FILE_BYTES: ${NASEER_SOLVER_MAX_FILE_BYTES:-1073741824}
+      NASEER_SOLVER_MAX_CPU_SECONDS: ${NASEER_SOLVER_MAX_CPU_SECONDS:-1800}
+    volumes:
+      - shared_jobs:/shared_jobs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      jobs-init:
+        condition: service_completed_successfully
+    networks:
+      - naseer_internal
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    shm_size: ${NASEER_FAST_WORKER_SHM_SIZE:-1g}
+    pids_limit: 256
+    mem_limit: ${NASEER_FAST_WORKER_MEM_LIMIT:-2g}
+    cpus: ${NASEER_FAST_WORKER_CPUS:-2.0}
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
+      core: 0
+      fsize: 2147483648
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A universal_dispatcher.celery_app inspect ping -d fast@$$HOSTNAME --timeout 5 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+
+  worker-heavy:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+      args:
+        INSTALL_PRECICE: ${INSTALL_PRECICE:-1}
+    command: ["/opt/venv/bin/celery", "-A", "universal_dispatcher.celery_app", "worker", "--loglevel=INFO", "--concurrency=1", "-Q", "queue_heavy", "-n", "heavy@%h"]
+    restart: unless-stopped
+    environment:
+      NASEER_ENV: production
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD}@redis:6379/0
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      CAE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-naseer}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-naseer_cae}
+      CAE_WORK_DIR: /shared_jobs
+      NASEER_JOB_DIR: /shared_jobs
+      OPENFOAM_CASE_ROOT: /shared_jobs
+      NASEER_S3_ENDPOINT: http://minio:9000
+      NASEER_S3_BUCKET: ${NASEER_S3_BUCKET:-naseer-cae-archives}
+      NASEER_S3_ACCESS_KEY: ${MINIO_ROOT_USER}
+      NASEER_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      OMP_NUM_THREADS: ${OMP_NUM_THREADS:-4}
+      OPENBLAS_NUM_THREADS: ${OPENBLAS_NUM_THREADS:-1}
+      NASEER_MPI_CORES_PER_WORKER: ${NASEER_MPI_CORES_PER_WORKER:-4}
+      NASEER_SOLVER_MAX_FILE_BYTES: ${NASEER_SOLVER_MAX_FILE_BYTES:-1073741824}
+      NASEER_SOLVER_MAX_CPU_SECONDS: ${NASEER_HEAVY_MAX_CPU_SECONDS:-7200}
+    volumes:
+      - shared_jobs:/shared_jobs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      jobs-init:
+        condition: service_completed_successfully
+    networks:
+      - naseer_internal
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    shm_size: ${NASEER_HEAVY_WORKER_SHM_SIZE:-4g}
+    pids_limit: 512
+    mem_limit: ${NASEER_HEAVY_WORKER_MEM_LIMIT:-12g}
+    cpus: ${NASEER_WORKER_CPUS:-4.0}
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
+      core: 0
+      fsize: 4294967296
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A universal_dispatcher.celery_app inspect ping -d heavy@$$HOSTNAME --timeout 5 || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3

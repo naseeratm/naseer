@@ -54,6 +54,7 @@ jobs:
             test_red_team_wave2b.py \
             test_red_team_wave3.py \
             test_vv_metrics.py \
+            test_phase2_heavy_load_queues.py \
             -v
 
   frontend-build:
